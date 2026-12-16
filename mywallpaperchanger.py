@@ -171,6 +171,13 @@ _wallpaper_lock   = threading.Lock()
 _last_change_time = 0.0
 DEBOUNCE_SECONDS  = 1.0
 
+# Bolsas de imágenes pendientes por carpeta: cada imagen sale una sola vez
+# en orden aleatorio; cuando se agotan todas, se vuelve a barajar.
+_bolsas: dict[str, list[str]] = {}
+_vistas: dict[str, list[str]] = {}
+_ultima_mostrada: dict[str, str] = {}
+HISTORIAL_FILE = "wallpaper_historial.json"
+
 # ─── COM helpers ─────────────────────────────────────────────────────────────
 
 def _crear_interfaz() -> IDesktopWallpaper:
@@ -277,6 +284,78 @@ def obtener_orientacion_monitor(monitor_id: str) -> str:
         logger.warning(f"No se pudo obtener orientación de …{monitor_id[-20:]}: {e}")
         return "landscape"  # fallback seguro
 
+# ─── Orden aleatorio sin repetición ──────────────────────────────────────────
+
+def _ruta_historial() -> str:
+    """El historial se guarda junto al archivo de configuración."""
+    return os.path.join(os.path.dirname(os.path.abspath(CONFIG_FILE)), HISTORIAL_FILE)
+
+def _cargar_historial() -> None:
+    global _bolsas, _vistas, _ultima_mostrada
+    try:
+        with open(_ruta_historial(), 'r', encoding='utf-8') as f:
+            datos = json.load(f)
+        _bolsas          = {k: list(v) for k, v in datos.get('bolsas', {}).items()}
+        _vistas          = {k: list(v) for k, v in datos.get('vistas', {}).items()}
+        _ultima_mostrada = dict(datos.get('ultima', {}))
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        logger.warning(f"No se pudo leer el historial de wallpapers: {e}")
+
+def _guardar_historial() -> None:
+    try:
+        with open(_ruta_historial(), 'w', encoding='utf-8') as f:
+            json.dump({'bolsas': _bolsas, 'vistas': _vistas, 'ultima': _ultima_mostrada}, f, indent=2)
+    except Exception as e:
+        logger.warning(f"No se pudo guardar el historial de wallpapers: {e}")
+
+def siguiente_imagen(clave: str, pool: list[str], evitar: set[str] = frozenset()) -> str:
+    """
+    Devuelve la siguiente imagen de la bolsa `clave` (una por carpeta).
+    No repite ninguna imagen hasta que se hayan mostrado todas las del pool.
+    - Imágenes borradas de la carpeta se quitan de la bolsa.
+    - Imágenes nuevas se agregan a la bolsa en una posición aleatoria.
+    - Al rebarajar, evita que la primera sea la última mostrada.
+    - `evitar` permite no repetir la imagen que ya tiene otro monitor.
+    """
+    bolsa     = _bolsas.get(clave, [])
+    vistas    = _vistas.get(clave, [])
+    actuales  = set(pool)
+    conocidas = set(bolsa) | set(vistas)
+
+    # Quitar imágenes que ya no existen
+    bolsa = [img for img in bolsa if img in actuales]
+    vistas = [img for img in vistas if img in actuales]
+
+    # Agregar imágenes nuevas en posiciones aleatorias
+    for img in pool:
+        if img not in conocidas:
+            bolsa.insert(random.randint(0, len(bolsa)), img)
+
+    if not bolsa:
+        # Se mostraron todas: nueva ronda barajada
+        bolsa = list(pool)
+        random.shuffle(bolsa)
+        vistas = []
+        ultima = _ultima_mostrada.get(clave)
+        if len(bolsa) > 1 and bolsa[-1] == ultima:
+            bolsa[0], bolsa[-1] = bolsa[-1], bolsa[0]
+
+    # Sacar desde el final; si choca con otro monitor, tomar otra de la bolsa
+    idx = len(bolsa) - 1
+    for i in range(len(bolsa) - 1, -1, -1):
+        if bolsa[i] not in evitar:
+            idx = i
+            break
+    img = bolsa.pop(idx)
+    vistas.append(img)
+
+    _bolsas[clave] = bolsa
+    _vistas[clave] = vistas
+    _ultima_mostrada[clave] = img
+    return img
+
 # ─── Cambio de wallpaper ──────────────────────────────────────────────────────
 
 def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
@@ -316,28 +395,27 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
         dw = _crear_interfaz()
         dw.SetPosition(posicion)
 
-        # Rastrear imágenes ya usadas para evitar repetir entre monitores
-        usadas_landscape: set[str] = set()
-        usadas_portrait:  set[str] = set()
+        if not _bolsas:
+            _cargar_historial()
+
+        # Imágenes ya asignadas en esta ronda, para no repetir entre monitores
+        usadas: set[str] = set()
 
         for monitor_id in monitores:
             orientacion = obtener_orientacion_monitor(monitor_id)
 
             if orientacion == "portrait" and imagenes_portrait:
-                pool   = imagenes_portrait
-                usadas = usadas_portrait
+                pool  = imagenes_portrait
+                clave = CARPETA_IMAGENES_PORTRAIT
+            elif imagenes_landscape:
+                pool  = imagenes_landscape
+                clave = CARPETA_IMAGENES_NORMALES
             else:
-                # Fallback a landscape si no hay portrait disponible
-                pool   = imagenes_landscape if imagenes_landscape else imagenes_portrait
-                usadas = usadas_landscape
+                # Fallback a portrait si no hay landscape disponible
+                pool  = imagenes_portrait
+                clave = CARPETA_IMAGENES_PORTRAIT
 
-            # Elegir imagen no repetida; si se agotaron, resetear el pool
-            disponibles = [img for img in pool if img not in usadas]
-            if not disponibles:
-                usadas.clear()
-                disponibles = pool
-
-            img = random.choice(disponibles)
+            img = siguiente_imagen(os.path.abspath(clave), pool, usadas)
             usadas.add(img)
 
             # Un fallo en un monitor no debe impedir cambiar los demás.
@@ -348,6 +426,8 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
                 continue
             current_wallpapers[monitor_id] = img
             logger.info(f"Monitor [{monitor_id[-30:]}] ({orientacion}) → {os.path.basename(img)}")
+
+        _guardar_historial()
 
     except comtypes.COMError as e:
         logger.error(f"Error COM al cambiar wallpaper: {e}")
