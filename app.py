@@ -6,6 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 import pystray
 from PIL import Image, ImageDraw, ImageTk
 import mywallpaperchanger as wpc
+import sistema
 
 CONFIG_FILE = "wallpaper_config.json"
 
@@ -23,7 +24,7 @@ class WallpaperApp:
         self.root.title("Wallpaper Changer Settings")
         
         # Expanded window size to accommodate image previews
-        self.root.geometry("650x500")
+        self.root.geometry("650x540")
         self.root.resizable(False, False)
         
         # Intercept the 'X' button to hide instead of close
@@ -109,6 +110,13 @@ class WallpaperApp:
         ttk.Entry(settings_frame, textvariable=self.landscape_var).grid(row=2, column=1, sticky=tk.EW, pady=8, padx=10)
         ttk.Button(settings_frame, text="Examinar", command=lambda: self.browse_folder(self.landscape_var)).grid(row=2, column=2, pady=8)
         
+        self.autostart_var = tk.BooleanVar(value=sistema.inicio_automatico_activo())
+        ttk.Checkbutton(
+            settings_frame,
+            text="Iniciar con Windows",
+            variable=self.autostart_var
+        ).grid(row=3, column=0, columnspan=3, sticky=tk.W, pady=(8, 0))
+
         settings_frame.columnconfigure(1, weight=1)
 
         # --- Preview Section ---
@@ -185,6 +193,11 @@ class WallpaperApp:
             wpc.CARPETA_IMAGENES_PORTRAIT = data['carpeta_portrait']
             wpc.CARPETA_IMAGENES_NORMALES = data['carpeta_normales']
             wpc.trigger_event.set()
+
+            try:
+                sistema.configurar_inicio_automatico(self.autostart_var.get())
+            except OSError as e:
+                messagebox.showwarning("Aviso", f"No se pudo cambiar el inicio con Windows: {e}")
             
             messagebox.showinfo("Éxito", "Configuración guardada y aplicada.")
             self.hide_window()
@@ -194,6 +207,7 @@ class WallpaperApp:
     def show_window(self):
         # Refresh the images right before showing the window
         self.refresh_previews()
+        self.autostart_var.set(sistema.inicio_automatico_activo())
         self.root.after(0, self.root.deiconify)
         self.root.after(0, self.root.lift)
 
@@ -225,6 +239,17 @@ class WallpaperApp:
         threading.Thread(target=self.icon.run, daemon=True).start()
 
 if __name__ == "__main__":
+    if not sistema.adquirir_instancia_unica():
+        aviso = tk.Tk()
+        aviso.withdraw()
+        messagebox.showinfo(
+            "Wallpaper Changer",
+            "Wallpaper Changer ya se está ejecutando.\nBúscalo en la bandeja del sistema."
+        )
+        aviso.destroy()
+        raise SystemExit(0)
+
+    sistema.actualizar_ruta_inicio()
     root = tk.Tk()
     app = WallpaperApp(root)
     root.mainloop()
