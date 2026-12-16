@@ -1,0 +1,4 @@
+pystray
+Pillow
+comtypes
+cx_Freeze
