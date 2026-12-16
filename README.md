@@ -8,6 +8,7 @@ A lightweight, native Windows application that automatically manages and changes
 * **System Tray Integration:** Runs silently in the background with a minimal footprint. Access the menu via the taskbar icon to skip wallpapers or open settings.
 * **Native Configuration UI:** A modern, dark-mode GUI built with Tkinter for easy configuration of intervals and directories.
 * **Live Previews:** The settings window dynamically generates thumbnails of the wallpapers currently active on each monitor.
+* **Favorites & Excluded:** From the tray (**Wallpaper actual**) or under each preview in the settings window, mark the current wallpaper of any monitor as a favorite (shown twice per shuffle round) or exclude it (never shown again). Review and undo both lists with **Favoritos y excluidos**. Stored in `%APPDATA%\WallpaperChanger\wallpaper_marcas.json`.
 * **Start with Windows:** Optional checkbox in the settings window to launch the app automatically when you sign in.
 * **Single Instance:** Launching the app a second time shows a notice instead of starting a duplicate tray icon.
 * **Zero Web Server Overhead:** Fully native application execution without the need for local web servers like Flask.
