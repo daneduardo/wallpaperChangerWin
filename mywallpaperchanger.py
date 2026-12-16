@@ -7,10 +7,12 @@ import ctypes
 import ctypes.wintypes
 import json
 import logging
+import tempfile
 import comtypes
 import comtypes.client
 from comtypes import GUID, IUnknown, COMMETHOD, HRESULT
 from ctypes import POINTER, c_wchar_p
+from PIL import Image
 
 # ─── Logging ──────────────────────────────────────────────────────────────────
 
@@ -433,6 +435,53 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
         logger.error(f"Error COM al cambiar wallpaper: {e}")
     except Exception:
         logger.exception("Error inesperado al cambiar wallpaper")
+    finally:
+        _wallpaper_lock.release()
+
+def crear_imagen_negro(ruta: str) -> None:
+    """Crea una imagen sólida negra temporal."""
+    img = Image.new('RGB', (1920, 1080), (0, 0, 0))
+    img.save(ruta)
+
+
+def poner_negro() -> None:
+    """Pone un fondo negro sólido en todos los monitores (hasta el próximo cambio)."""
+    global _last_change_time
+
+    now = time.monotonic()
+    if now - _last_change_time < DEBOUNCE_SECONDS:
+        logger.debug("Negro ignorado: demasiado rápido (debounce)")
+        return
+
+    if not _wallpaper_lock.acquire(blocking=False):
+        logger.debug("Negro ignorado: operación ya en progreso")
+        return
+
+    try:
+        _last_change_time = time.monotonic()
+
+        temp_img = os.path.join(tempfile.gettempdir(), "wallpaperchanger_negro.png")
+        crear_imagen_negro(temp_img)
+
+        dw = _crear_interfaz()
+        monitores = obtener_monitores()
+
+        if monitores:
+            dw.SetPosition(DWPOS_CENTER)
+            for monitor_id in monitores:
+                try:
+                    dw.SetWallpaper(monitor_id, temp_img)
+                    current_wallpapers[monitor_id] = temp_img
+                    logger.info(f"Monitor [{monitor_id[-30:]}] → Negro")
+                except Exception:
+                    logger.exception(f"No se pudo poner negro en el monitor …{monitor_id[-30:]}")
+        else:
+            # Sin monitores detectados por COM: usar el color de fondo
+            dw.SetBackgroundColor(0)
+            logger.info("No se detectaron monitores; fondo negro por color de fondo")
+
+    except Exception:
+        logger.exception("Error al poner el fondo negro")
     finally:
         _wallpaper_lock.release()
 
