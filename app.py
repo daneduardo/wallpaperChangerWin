@@ -83,8 +83,8 @@ class WallpaperApp:
         self.root.title("Wallpaper Changer Settings")
         
         # Ventana más grande para que quepan las previews y el botón Guardar
-        self.root.geometry("760x780")
-        self.root.minsize(760, 780)
+        self.root.geometry("760x750")
+        self.root.minsize(760, 750)
         self.root.resizable(False, False)
         
         # Intercept the 'X' button to hide instead of close
