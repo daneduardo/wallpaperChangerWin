@@ -1,3 +1,21 @@
+# Configuración personal (ahora se guarda en %APPDATA%\WallpaperChanger)
+wallpaper_config.json
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# cx_Freeze
 build/
+dist/
+
+# Editores / SO
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store

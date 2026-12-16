@@ -8,8 +8,7 @@ from tkinter import ttk, filedialog, messagebox
 import pystray
 from PIL import Image, ImageDraw, ImageTk
 import mywallpaperchanger as wpc
-
-CONFIG_FILE = "wallpaper_config.json"
+import sistema
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +29,7 @@ class WallpaperApp:
         self.root.title("Wallpaper Changer Settings")
         
         # Expanded window size to accommodate image previews
-        self.root.geometry("650x500")
+        self.root.geometry("650x540")
         self.root.resizable(False, False)
         
         # Intercept the 'X' button to hide instead of close
@@ -138,6 +137,13 @@ class WallpaperApp:
         ttk.Entry(settings_frame, textvariable=self.landscape_var).grid(row=2, column=1, sticky=tk.EW, pady=8, padx=10)
         ttk.Button(settings_frame, text="Examinar", command=lambda: self.browse_folder(self.landscape_var)).grid(row=2, column=2, pady=8)
         
+        self.autostart_var = tk.BooleanVar(value=sistema.inicio_automatico_activo())
+        ttk.Checkbutton(
+            settings_frame,
+            text="Iniciar con Windows",
+            variable=self.autostart_var
+        ).grid(row=3, column=0, columnspan=3, sticky=tk.W, pady=(8, 0))
+
         settings_frame.columnconfigure(1, weight=1)
 
         # --- Preview Section ---
@@ -208,13 +214,17 @@ class WallpaperApp:
         }
         
         try:
-            with open(CONFIG_FILE, 'w') as f:
-                json.dump(data, f, indent=4)
+            wpc.guardar_configuracion(data)
             
             wpc.intervalo_actual = data['intervalo']
             wpc.CARPETA_IMAGENES_PORTRAIT = data['carpeta_portrait']
             wpc.CARPETA_IMAGENES_NORMALES = data['carpeta_normales']
             wpc.trigger_event.set()
+
+            try:
+                sistema.configurar_inicio_automatico(self.autostart_var.get())
+            except OSError as e:
+                messagebox.showwarning("Aviso", f"No se pudo cambiar el inicio con Windows: {e}")
             
             messagebox.showinfo("Éxito", "Configuración guardada y aplicada.")
             self.hide_window()
@@ -226,6 +236,7 @@ class WallpaperApp:
         """Debe llamarse desde el hilo de Tkinter (usar run_on_ui_thread desde la bandeja)."""
         # Refresh the images right before showing the window
         self.refresh_previews()
+        self.autostart_var.set(sistema.inicio_automatico_activo())
         self.root.deiconify()
         self.root.lift()
 
@@ -270,6 +281,17 @@ class WallpaperApp:
 
 if __name__ == "__main__":
     wpc.configurar_logging()
+    if not sistema.adquirir_instancia_unica():
+        aviso = tk.Tk()
+        aviso.withdraw()
+        messagebox.showinfo(
+            "Wallpaper Changer",
+            "Wallpaper Changer ya se está ejecutando.\nBúscalo en la bandeja del sistema."
+        )
+        aviso.destroy()
+        raise SystemExit(0)
+
+    sistema.actualizar_ruta_inicio()
     root = tk.Tk()
     app = WallpaperApp(root)
     root.mainloop()

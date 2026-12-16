@@ -81,9 +81,19 @@ def configurar_logging(nivel: int = logging.INFO) -> str:
 
 # ─── Constantes de configuración ─────────────────────────────────────────────
 
-CARPETA_IMAGENES_PORTRAIT = "wallpapers/portrait"
-CARPETA_IMAGENES_NORMALES = "wallpapers/landscape"
-CONFIG_FILE = "wallpaper_config.json"
+# Carpetas por defecto con ruta absoluta (al iniciar con Windows el CWD es System32).
+_CARPETA_BASE = os.path.join(os.path.expanduser("~"), "Pictures", "Wallpapers")
+CARPETA_IMAGENES_PORTRAIT = os.path.join(_CARPETA_BASE, "portrait")
+CARPETA_IMAGENES_NORMALES = os.path.join(_CARPETA_BASE, "landscape")
+
+# La configuración se guarda por usuario en %APPDATA%\WallpaperChanger,
+# así no depende del directorio de trabajo ni del lugar de instalación.
+CONFIG_DIR = os.path.join(
+    os.environ.get("APPDATA") or os.path.expanduser("~"),
+    "WallpaperChanger",
+)
+CONFIG_FILE = os.path.join(CONFIG_DIR, "wallpaper_config.json")
+LEGACY_CONFIG_FILE = "wallpaper_config.json"  # ubicación antigua (relativa al CWD)
 
 OPCIONES_TIEMPO = [
     {"label": "1 minuto",   "value": 60},
@@ -176,11 +186,37 @@ def _crear_interfaz() -> IDesktopWallpaper:
 
 # ─── Configuración ────────────────────────────────────────────────────────────
 
+def migrar_configuracion_antigua():
+    """Copia la configuración de la ubicación antigua (CWD) a %APPDATA% una sola vez."""
+    if os.path.exists(CONFIG_FILE) or not os.path.isfile(LEGACY_CONFIG_FILE):
+        return
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(LEGACY_CONFIG_FILE, 'rb') as src:
+            crudo = src.read()
+        # Las versiones anteriores escribían con la codificación por defecto de Windows.
+        try:
+            contenido = crudo.decode('utf-8')
+        except UnicodeDecodeError:
+            contenido = crudo.decode('cp1252', errors='replace')
+        with open(CONFIG_FILE, 'w', encoding='utf-8') as dst:
+            dst.write(contenido)
+        logger.info(f"Configuración migrada a {CONFIG_FILE}")
+    except Exception as e:
+        logger.error(f"Error migrando configuración antigua: {e}")
+
+def guardar_configuracion(data: dict):
+    """Guarda la configuración en %APPDATA%\\WallpaperChanger, creando la carpeta si hace falta."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=4, ensure_ascii=False)
+
 def cargar_configuracion():
     global intervalo_actual, CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
+    migrar_configuracion_antigua()
     if os.path.exists(CONFIG_FILE):
         try:
-            with open(CONFIG_FILE, 'r') as f:
+            with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
                 config = json.load(f)
                 intervalo_actual           = config.get('intervalo', 300)
                 CARPETA_IMAGENES_PORTRAIT  = config.get('carpeta_portrait', CARPETA_IMAGENES_PORTRAIT)

@@ -4,10 +4,13 @@ from cx_Freeze import setup, Executable
 build_exe_options = {
     "packages": [
         "os", "time", "random", "threading", "ctypes", 
-        "pystray", "PIL", "json", "logging", "tkinter"
+        "pystray", "PIL", "json", "logging", "tkinter",
+        "comtypes", "winreg"
     ],
-    "includes": ["ctypes.wintypes"],
+    "includes": ["ctypes.wintypes", "comtypes.client", "sistema", "mywallpaperchanger"],
     "excludes": ["flask", "jinja2", "werkzeug"],  # Explicitly exclude web dependencies
+    # wallpaper_config.json no se incluye: la app lo crea junto al .exe
+    # la primera vez que se guarda la configuración.
     "include_files": []
 }
 
