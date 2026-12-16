@@ -17,8 +17,10 @@ logger = logging.getLogger(__name__)
 
 # ─── Constantes de configuración ─────────────────────────────────────────────
 
-CARPETA_IMAGENES_PORTRAIT = "wallpapers/portrait"
-CARPETA_IMAGENES_NORMALES = "wallpapers/landscape"
+# Carpetas por defecto con ruta absoluta (al iniciar con Windows el CWD es System32).
+_CARPETA_BASE = os.path.join(os.path.expanduser("~"), "Pictures", "Wallpapers")
+CARPETA_IMAGENES_PORTRAIT = os.path.join(_CARPETA_BASE, "portrait")
+CARPETA_IMAGENES_NORMALES = os.path.join(_CARPETA_BASE, "landscape")
 
 # La configuración se guarda por usuario en %APPDATA%\WallpaperChanger,
 # así no depende del directorio de trabajo ni del lugar de instalación.
