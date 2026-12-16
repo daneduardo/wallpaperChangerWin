@@ -106,6 +106,10 @@ CONFIG_DIR = os.path.join(
 CONFIG_FILE = os.path.join(CONFIG_DIR, "wallpaper_config.json")
 LEGACY_CONFIG_FILE = "wallpaper_config.json"  # ubicación antigua (relativa al CWD)
 
+# Atajos de teclado globales ("" = desactivado). Ver atajos.py.
+ATAJO_SIGUIENTE = "Ctrl+Alt+Shift+N"
+ATAJO_NEGRO     = "Ctrl+Alt+Shift+B"
+
 OPCIONES_TIEMPO = [
     {"label": "1 minuto",   "value": 60},
     {"label": "5 minutos",  "value": 300},
@@ -247,6 +251,7 @@ def cargar_configuracion():
     global intervalo_actual, CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
     global HORARIO_ACTIVO, HORA_DIA, HORA_NOCHE
     global CARPETA_IMAGENES_PORTRAIT_NOCHE, CARPETA_IMAGENES_NORMALES_NOCHE
+    global ATAJO_SIGUIENTE, ATAJO_NEGRO
     migrar_configuracion_antigua()
     if os.path.exists(CONFIG_FILE):
         try:
@@ -260,6 +265,8 @@ def cargar_configuracion():
                 HORA_NOCHE = normalizar_hora(config.get('hora_noche'), HORA_NOCHE)
                 CARPETA_IMAGENES_PORTRAIT_NOCHE = config.get('carpeta_portrait_noche', CARPETA_IMAGENES_PORTRAIT_NOCHE)
                 CARPETA_IMAGENES_NORMALES_NOCHE = config.get('carpeta_normales_noche', CARPETA_IMAGENES_NORMALES_NOCHE)
+                ATAJO_SIGUIENTE            = config.get('atajo_siguiente', ATAJO_SIGUIENTE)
+                ATAJO_NEGRO                = config.get('atajo_negro', ATAJO_NEGRO)
         except Exception as e:
             logger.error(f"Error cargando configuración: {e}")
     marcas.cargar(CONFIG_DIR)

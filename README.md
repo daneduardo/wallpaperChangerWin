@@ -11,6 +11,7 @@ A lightweight, native Windows application that automatically manages and changes
 * **Countdown:** The settings window shows how long until the next automatic change.
 * **Day & Night Folders:** Optionally use different portrait/landscape folders at night, with configurable start times for day and night. The wallpaper switches right at the boundary.
 * **Favorites & Excluded:** From the tray (**Wallpaper actual**) or under each preview in the settings window, mark the current wallpaper of any monitor as a favorite (shown twice per shuffle round) or exclude it (never shown again). Review and undo both lists with **Favoritos y excluidos**. Stored in `%APPDATA%\WallpaperChanger\wallpaper_marcas.json`.
+* **Global Hotkeys:** Change to the next wallpaper (`Ctrl+Alt+Shift+N`) or set a black background (`Ctrl+Alt+Shift+B`) from anywhere, even with the window hidden. Both are configurable in the **Atajos** tab of the settings window (no admin rights needed).
 * **Start with Windows:** Optional checkbox in the settings window to launch the app automatically when you sign in.
 * **Single Instance:** Launching the app a second time shows a notice instead of starting a duplicate tray icon.
 * **Zero Web Server Overhead:** Fully native application execution without the need for local web servers like Flask.
