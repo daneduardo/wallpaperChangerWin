@@ -27,7 +27,7 @@ if sys.platform == "win32":
 
 setup(
     name="WallpaperChanger",
-    version="2.0",
+    version="3.0",
     description="Automatic Wallpaper Changer with System Tray",
     options={"build_exe": build_exe_options},
     executables=[Executable("app.py", base=base, icon="assets/icon.ico")]
