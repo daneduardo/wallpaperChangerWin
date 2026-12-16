@@ -48,8 +48,9 @@ class WallpaperApp:
         self.root = root
         self.root.title("Wallpaper Changer Settings")
         
-        # Expanded window size to accommodate image previews
-        self.root.geometry("650x540")
+        # Ventana más grande para que quepan las previews y el botón Guardar
+        self.root.geometry("720x700")
+        self.root.minsize(720, 700)
         self.root.resizable(False, False)
         
         # Intercept the 'X' button to hide instead of close
@@ -153,6 +154,8 @@ class WallpaperApp:
         current_label = next((opt["label"] for opt in wpc.OPCIONES_TIEMPO if opt["value"] == wpc.intervalo_actual), "5 minutos")
         self.interval_combo.set(current_label)
 
+        ttk.Button(settings_frame, text="Negro", command=self.on_black_button, width=10).grid(row=0, column=2, pady=8, padx=10)
+
         ttk.Label(settings_frame, text="Carpeta Portrait:").grid(row=1, column=0, sticky=tk.W, pady=8)
         self.portrait_var = tk.StringVar(value=wpc.CARPETA_IMAGENES_PORTRAIT)
         ttk.Entry(settings_frame, textvariable=self.portrait_var).grid(row=1, column=1, sticky=tk.EW, pady=8, padx=10)
@@ -172,16 +175,50 @@ class WallpaperApp:
 
         settings_frame.columnconfigure(1, weight=1)
 
+        # --- Save Button ---
+        # Se empaqueta antes que las previews y abajo, para que siempre se vea.
+        ttk.Button(main_frame, text="Guardar Configuración", style="Accent.TButton", command=self.save_config, width=25).pack(side=tk.BOTTOM, pady=(5, 0))
+
         # --- Preview Section ---
         self.preview_frame = ttk.LabelFrame(main_frame, text="Wallpapers Actuales", padding="15")
         self.preview_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 15))
-        
-        # Center the previews inside the LabelFrame
-        self.preview_container = ttk.Frame(self.preview_frame)
-        self.preview_container.pack(expand=True)
 
-        # --- Save Button ---
-        ttk.Button(main_frame, text="Guardar Configuración", style="Accent.TButton", command=self.save_config, width=25).pack(pady=(5, 0))
+        # Canvas + barra de desplazamiento horizontal para poder ver todas
+        # las previews aunque haya más monitores de los que caben.
+        self.preview_canvas = tk.Canvas(self.preview_frame, bg="#1e1e1e", highlightthickness=0)
+        preview_scrollbar = ttk.Scrollbar(
+            self.preview_frame, orient=tk.HORIZONTAL, command=self.preview_canvas.xview
+        )
+        self.preview_canvas.configure(xscrollcommand=preview_scrollbar.set)
+        preview_scrollbar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.preview_canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        # Frame con las previews, dentro del canvas
+        self.preview_container = ttk.Frame(self.preview_canvas)
+        self._preview_window = self.preview_canvas.create_window(
+            (0, 0), window=self.preview_container, anchor="nw"
+        )
+
+        def _update_scrollregion(event=None):
+            self.preview_canvas.configure(scrollregion=self.preview_canvas.bbox("all"))
+
+        def _sync_canvas_height(event):
+            # El frame toma la altura del canvas para que las previews queden centradas
+            self.preview_canvas.itemconfig(self._preview_window, height=event.height)
+
+        self.preview_container.bind("<Configure>", _update_scrollregion)
+        self.preview_canvas.bind("<Configure>", _sync_canvas_height)
+
+        # Rueda del mouse sobre las previews = desplazamiento horizontal
+        def _on_mousewheel(event):
+            self.preview_canvas.xview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self.preview_canvas.bind(
+            "<Enter>", lambda e: self.preview_canvas.bind_all("<MouseWheel>", _on_mousewheel)
+        )
+        self.preview_canvas.bind(
+            "<Leave>", lambda e: self.preview_canvas.unbind_all("<MouseWheel>")
+        )
 
     def browse_folder(self, string_var):
         folder = filedialog.askdirectory()
@@ -277,6 +314,16 @@ class WallpaperApp:
         if self.root.winfo_viewable():
             self.root.after(1000, self.refresh_previews)
 
+    def poner_negro_en_segundo_plano(self):
+        """Pone el fondo negro sin bloquear la UI y luego refresca las previews."""
+        def tarea():
+            wpc.poner_negro()
+            self.run_on_ui_thread(self._refresh_if_visible)
+        threading.Thread(target=tarea, daemon=True, name="Negro").start()
+
+    def on_black_button(self):
+        self.poner_negro_en_segundo_plano()
+
     # ─── Callbacks de la bandeja (corren en el hilo de pystray) ─────────────
 
     def on_tray_settings(self, icon, item):
@@ -292,10 +339,15 @@ class WallpaperApp:
         # If the window is currently visible, update the previews automatically
         self.run_on_ui_thread(self._refresh_if_visible)
 
+    def set_black(self, icon, item):
+        self.poner_negro_en_segundo_plano()
+
     def setup_tray(self):
         menu = pystray.Menu(
             pystray.MenuItem("Siguiente Wallpaper", self.next_wallpaper),
             pystray.MenuItem("Configuración", self.on_tray_settings),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Negro", self.set_black),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Salir", self.exit_app)
         )
