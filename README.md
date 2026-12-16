@@ -8,6 +8,8 @@ A lightweight, native Windows application that automatically manages and changes
 * **System Tray Integration:** Runs silently in the background with a minimal footprint. Access the menu via the taskbar icon to skip wallpapers or open settings.
 * **Native Configuration UI:** A modern, dark-mode GUI built with Tkinter for easy configuration of intervals and directories.
 * **Live Previews:** The settings window dynamically generates thumbnails of the wallpapers currently active on each monitor.
+* **Start with Windows:** Optional checkbox in the settings window to launch the app automatically when you sign in.
+* **Single Instance:** Launching the app a second time shows a notice instead of starting a duplicate tray icon.
 * **Zero Web Server Overhead:** Fully native application execution without the need for local web servers like Flask.
 
 ## Prerequisites
@@ -21,3 +23,31 @@ pip install -r requirements.txt
 ## Configuration
 
 Settings are stored per user in `%APPDATA%\WallpaperChanger\wallpaper_config.json`. If an older `wallpaper_config.json` is found in the working directory and no file exists in `%APPDATA%` yet, it is copied there automatically on first run.
+
+## Running from source
+
+```bash
+git clone https://github.com/daneduardo/wallpaperChangerWin.git
+cd wallpaperChangerWin
+pip install -r requirements.txt
+pythonw app.py
+```
+
+Use `pythonw` (instead of `python`) to run without a console window. The app starts minimized to the system tray; right-click the tray icon and choose **Configuración** to set the interval and the portrait/landscape folders.
+
+## Building the .exe
+
+```bash
+pip install cx_Freeze
+python setup.py build
+```
+
+The executable is created in `build\exe.win-amd64-3.X\app.exe` (the folder name depends on your Python version). Copy the whole `exe.win-...` folder wherever you want to keep the app: `app.exe` needs the files next to it.
+
+Alternatively, `python setup.py bdist_msi` builds an `.msi` installer in `dist\`.
+
+## Start with Windows
+
+Open **Configuración** from the tray icon, tick **Iniciar con Windows** and click **Guardar Configuración**. This adds a `WallpaperChanger` entry under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` (no admin rights needed). Untick it and save to remove the entry. You can also check it in Task Manager > Startup apps.
+
+Enable it from the build you'll actually use: if you enable it while running from source, it registers `pythonw.exe app.py`; if you enable it from the `.exe`, it registers the `.exe`. If you move the app folder, just open the app once from the new location and the startup entry is updated automatically.
