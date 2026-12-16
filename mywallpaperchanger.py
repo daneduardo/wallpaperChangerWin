@@ -12,7 +12,9 @@ import comtypes
 import comtypes.client
 from comtypes import GUID, IUnknown, COMMETHOD, HRESULT
 from ctypes import POINTER, c_wchar_p
+from collections import Counter
 from PIL import Image
+import marcas
 
 # ─── Logging ──────────────────────────────────────────────────────────────────
 
@@ -88,6 +90,13 @@ _CARPETA_BASE = os.path.join(os.path.expanduser("~"), "Pictures", "Wallpapers")
 CARPETA_IMAGENES_PORTRAIT = os.path.join(_CARPETA_BASE, "portrait")
 CARPETA_IMAGENES_NORMALES = os.path.join(_CARPETA_BASE, "landscape")
 
+# Horario día / noche (opcional). Apagado = siempre se usan las carpetas de día.
+HORARIO_ACTIVO = False
+HORA_DIA   = "07:00"   # desde esta hora se usan las carpetas de día
+HORA_NOCHE = "19:00"   # desde esta hora se usan las carpetas de noche
+CARPETA_IMAGENES_PORTRAIT_NOCHE = os.path.join(_CARPETA_BASE, "noche", "portrait")
+CARPETA_IMAGENES_NORMALES_NOCHE = os.path.join(_CARPETA_BASE, "noche", "landscape")
+
 # La configuración se guarda por usuario en %APPDATA%\WallpaperChanger,
 # así no depende del directorio de trabajo ni del lugar de instalación.
 CONFIG_DIR = os.path.join(
@@ -96,6 +105,10 @@ CONFIG_DIR = os.path.join(
 )
 CONFIG_FILE = os.path.join(CONFIG_DIR, "wallpaper_config.json")
 LEGACY_CONFIG_FILE = "wallpaper_config.json"  # ubicación antigua (relativa al CWD)
+
+# Atajos de teclado globales ("" = desactivado). Ver atajos.py.
+ATAJO_SIGUIENTE = "Ctrl+Alt+Shift+N"
+ATAJO_NEGRO     = "Ctrl+Alt+Shift+B"
 
 OPCIONES_TIEMPO = [
     {"label": "1 minuto",   "value": 60},
@@ -168,6 +181,9 @@ class IDesktopWallpaper(IUnknown):
 intervalo_actual  = 300
 trigger_event     = threading.Event()
 current_wallpapers: dict[str, str] = {}
+# Momento (time.monotonic) del próximo cambio automático; None si no se sabe.
+# Lo usa la UI para mostrar la cuenta regresiva.
+proximo_cambio: float | None = None
 
 _wallpaper_lock   = threading.Lock()
 _last_change_time = 0.0
@@ -179,6 +195,17 @@ _bolsas: dict[str, list[str]] = {}
 _vistas: dict[str, list[str]] = {}
 _ultima_mostrada: dict[str, str] = {}
 HISTORIAL_FILE = "wallpaper_historial.json"
+
+# Funciones a llamar (sin argumentos) cada vez que cambian los wallpapers;
+# la bandeja la usa para refrescar su menú. Se llaman desde el hilo que cambió.
+al_cambiar_wallpapers: list = []
+
+def _notificar_cambio() -> None:
+    for funcion in list(al_cambiar_wallpapers):
+        try:
+            funcion()
+        except Exception:
+            logger.exception("Error notificando cambio de wallpaper")
 
 # ─── COM helpers ─────────────────────────────────────────────────────────────
 
@@ -222,6 +249,9 @@ def guardar_configuracion(data: dict):
 
 def cargar_configuracion():
     global intervalo_actual, CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
+    global HORARIO_ACTIVO, HORA_DIA, HORA_NOCHE
+    global CARPETA_IMAGENES_PORTRAIT_NOCHE, CARPETA_IMAGENES_NORMALES_NOCHE
+    global ATAJO_SIGUIENTE, ATAJO_NEGRO
     migrar_configuracion_antigua()
     if os.path.exists(CONFIG_FILE):
         try:
@@ -230,8 +260,81 @@ def cargar_configuracion():
                 intervalo_actual           = config.get('intervalo', 300)
                 CARPETA_IMAGENES_PORTRAIT  = config.get('carpeta_portrait', CARPETA_IMAGENES_PORTRAIT)
                 CARPETA_IMAGENES_NORMALES  = config.get('carpeta_normales', CARPETA_IMAGENES_NORMALES)
+                HORARIO_ACTIVO = bool(config.get('horario_activo', HORARIO_ACTIVO))
+                HORA_DIA   = normalizar_hora(config.get('hora_dia'), HORA_DIA)
+                HORA_NOCHE = normalizar_hora(config.get('hora_noche'), HORA_NOCHE)
+                CARPETA_IMAGENES_PORTRAIT_NOCHE = config.get('carpeta_portrait_noche', CARPETA_IMAGENES_PORTRAIT_NOCHE)
+                CARPETA_IMAGENES_NORMALES_NOCHE = config.get('carpeta_normales_noche', CARPETA_IMAGENES_NORMALES_NOCHE)
+                ATAJO_SIGUIENTE            = config.get('atajo_siguiente', ATAJO_SIGUIENTE)
+                ATAJO_NEGRO                = config.get('atajo_negro', ATAJO_NEGRO)
         except Exception as e:
             logger.error(f"Error cargando configuración: {e}")
+    marcas.cargar(CONFIG_DIR)
+
+# ─── Horario día / noche ─────────────────────────────────────────────────────
+
+def parsear_hora(texto) -> tuple[int, int] | None:
+    """Convierte "HH:MM" (o "H:MM") en (hora, minuto). Devuelve None si no es válida."""
+    try:
+        h, m = str(texto).strip().split(":")
+        h, m = int(h), int(m)
+    except (ValueError, AttributeError):
+        return None
+    if 0 <= h <= 23 and 0 <= m <= 59:
+        return h, m
+    return None
+
+def normalizar_hora(texto, por_defecto: str) -> str:
+    """Devuelve la hora como "HH:MM", o `por_defecto` si no es válida."""
+    hm = parsear_hora(texto)
+    return f"{hm[0]:02d}:{hm[1]:02d}" if hm else por_defecto
+
+def es_de_noche(ahora=None) -> bool:
+    """
+    True si el horario está activo y la hora actual cae en el tramo de noche,
+    es decir, entre HORA_NOCHE y HORA_DIA (el tramo puede cruzar la medianoche).
+    """
+    if not HORARIO_ACTIVO:
+        return False
+    dia, noche = parsear_hora(HORA_DIA), parsear_hora(HORA_NOCHE)
+    if not dia or not noche or dia == noche:
+        return False
+    ahora = ahora or time.localtime()
+    t = ahora.tm_hour * 60 + ahora.tm_min
+    d = dia[0] * 60 + dia[1]
+    n = noche[0] * 60 + noche[1]
+    if d < n:
+        return not (d <= t < n)
+    return n <= t < d
+
+def segundos_hasta_cambio_de_horario(ahora=None) -> float | None:
+    """Segundos hasta la próxima hora de día o de noche; None si el horario está apagado."""
+    if not HORARIO_ACTIVO:
+        return None
+    horas = [hm for hm in (parsear_hora(HORA_DIA), parsear_hora(HORA_NOCHE)) if hm]
+    if len(horas) < 2 or horas[0] == horas[1]:
+        return None
+    ahora = ahora or time.localtime()
+    t = ahora.tm_hour * 3600 + ahora.tm_min * 60 + ahora.tm_sec
+    faltan = []
+    for h, m in horas:
+        objetivo = h * 3600 + m * 60
+        delta = (objetivo - t) % 86400
+        faltan.append(delta or 86400)
+    return float(min(faltan))
+
+def carpetas_activas() -> tuple[str, str]:
+    """
+    Devuelve (carpeta_portrait, carpeta_landscape) según la hora.
+    De noche usa las carpetas de noche; si una está vacía en la
+    configuración, usa la de día para esa orientación.
+    """
+    if es_de_noche():
+        return (
+            CARPETA_IMAGENES_PORTRAIT_NOCHE.strip() or CARPETA_IMAGENES_PORTRAIT,
+            CARPETA_IMAGENES_NORMALES_NOCHE.strip() or CARPETA_IMAGENES_NORMALES,
+        )
+    return CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
 
 # ─── Utilidades de imágenes y monitores ──────────────────────────────────────
 
@@ -286,6 +389,15 @@ def obtener_orientacion_monitor(monitor_id: str) -> str:
         logger.warning(f"No se pudo obtener orientación de …{monitor_id[-20:]}: {e}")
         return "landscape"  # fallback seguro
 
+def obtener_resolucion_monitor(monitor_id: str) -> tuple[int, int]:
+    """(ancho, alto) del monitor según su RECT; (0, 0) si no se puede leer."""
+    try:
+        rect = _crear_interfaz().GetMonitorRECT(monitor_id)
+        return rect.right - rect.left, rect.bottom - rect.top
+    except Exception as e:
+        logger.debug(f"No se pudo obtener la resolución de …{monitor_id[-20:]}: {e}")
+        return 0, 0
+
 # ─── Orden aleatorio sin repetición ──────────────────────────────────────────
 
 def _ruta_historial() -> str:
@@ -312,37 +424,74 @@ def _guardar_historial() -> None:
     except Exception as e:
         logger.warning(f"No se pudo guardar el historial de wallpapers: {e}")
 
-def siguiente_imagen(clave: str, pool: list[str], evitar: set[str] = frozenset()) -> str:
+def _hay_vecinos_iguales(bolsa: list[str]) -> bool:
+    return any(bolsa[i] == bolsa[i - 1] for i in range(1, len(bolsa)))
+
+
+def _barajar_ronda(pool: list[str], ultima: str | None) -> list[str]:
+    """
+    Arma una ronda nueva: cada imagen aparece marcas.repeticiones() veces
+    (los favoritos dos). Intenta que las copias de un favorito no queden
+    seguidas y que la primera en salir no sea la última mostrada.
+    """
+    bolsa = [img for img in pool for _ in range(marcas.repeticiones(img))]
+    for _ in range(50):
+        random.shuffle(bolsa)
+        if not _hay_vecinos_iguales(bolsa) and (len(set(bolsa)) < 2 or bolsa[-1] != ultima):
+            break
+    return bolsa
+
+
+def _insertar_separado(bolsa: list[str], img: str) -> None:
+    """Inserta img en una posición aleatoria, evitando dejarla junto a otra copia suya."""
+    pos = random.randint(0, len(bolsa))
+    for _ in range(20):
+        antes = bolsa[pos - 1] if pos > 0 else None
+        despues = bolsa[pos] if pos < len(bolsa) else None
+        if img not in (antes, despues):
+            break
+        pos = random.randint(0, len(bolsa))
+    bolsa.insert(pos, img)
+
+
+def siguiente_imagen(clave: str, pool: list[str], evitar: set[str] = frozenset()) -> str | None:
     """
     Devuelve la siguiente imagen de la bolsa `clave` (una por carpeta).
     No repite ninguna imagen hasta que se hayan mostrado todas las del pool.
+    - Imágenes excluidas no salen; los favoritos salen dos veces por ronda.
     - Imágenes borradas de la carpeta se quitan de la bolsa.
     - Imágenes nuevas se agregan a la bolsa en una posición aleatoria.
     - Al rebarajar, evita que la primera sea la última mostrada.
     - `evitar` permite no repetir la imagen que ya tiene otro monitor.
+    Devuelve None si no queda ninguna imagen disponible.
     """
-    bolsa     = _bolsas.get(clave, [])
-    vistas    = _vistas.get(clave, [])
-    actuales  = set(pool)
-    conocidas = set(bolsa) | set(vistas)
+    pool     = marcas.filtrar(pool)
+    if not pool:
+        return None
+    bolsa    = _bolsas.get(clave, [])
+    vistas   = _vistas.get(clave, [])
+    actuales = set(pool)
 
-    # Quitar imágenes que ya no existen
-    bolsa = [img for img in bolsa if img in actuales]
+    # Quitar imágenes que ya no existen (o que se excluyeron)
+    bolsa  = [img for img in bolsa if img in actuales]
     vistas = [img for img in vistas if img in actuales]
 
-    # Agregar imágenes nuevas en posiciones aleatorias
+    # Ajustar cuántas veces queda cada imagen en esta ronda: agrega las
+    # nuevas, una copia extra si se marcó favorito y quita la copia extra
+    # si se desmarcó.
+    en_bolsa  = Counter(bolsa)
+    en_vistas = Counter(vistas)
     for img in pool:
-        if img not in conocidas:
-            bolsa.insert(random.randint(0, len(bolsa)), img)
+        faltan = marcas.repeticiones(img) - en_vistas[img] - en_bolsa[img]
+        for _ in range(faltan):
+            _insertar_separado(bolsa, img)
+        for _ in range(min(-faltan, en_bolsa[img])):
+            bolsa.remove(img)
 
     if not bolsa:
         # Se mostraron todas: nueva ronda barajada
-        bolsa = list(pool)
-        random.shuffle(bolsa)
+        bolsa  = _barajar_ronda(pool, _ultima_mostrada.get(clave))
         vistas = []
-        ultima = _ultima_mostrada.get(clave)
-        if len(bolsa) > 1 and bolsa[-1] == ultima:
-            bolsa[0], bolsa[-1] = bolsa[-1], bolsa[0]
 
     # Sacar desde el final; si choca con otro monitor, tomar otra de la bolsa
     idx = len(bolsa) - 1
@@ -360,17 +509,19 @@ def siguiente_imagen(clave: str, pool: list[str], evitar: set[str] = frozenset()
 
 # ─── Cambio de wallpaper ──────────────────────────────────────────────────────
 
-def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
+def cambiar_wallpaper(posicion: int = DWPOS_FILL, solo_monitores: list[str] | None = None) -> None:
     """
     Asigna un wallpaper aleatorio distinto a cada monitor via COM.
     Elige automáticamente portrait o landscape según la orientación del monitor.
     Incluye debounce y lock para evitar race conditions.
+    Con `solo_monitores` cambia solo esos monitores (sin debounce), p. ej.
+    al excluir la imagen que tienen puesta.
     """
     global current_wallpapers, _last_change_time
 
     # Debounce
     now = time.monotonic()
-    if now - _last_change_time < DEBOUNCE_SECONDS:
+    if solo_monitores is None and now - _last_change_time < DEBOUNCE_SECONDS:
         logger.debug("Cambio ignorado: demasiado rápido (debounce)")
         return
 
@@ -387,11 +538,26 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
             logger.warning("No se detectaron monitores")
             return
 
-        imagenes_landscape = obtener_imagenes(CARPETA_IMAGENES_NORMALES)
-        imagenes_portrait  = obtener_imagenes(CARPETA_IMAGENES_PORTRAIT)
+        if solo_monitores is not None:
+            monitores = [m for m in monitores if m in solo_monitores]
+            if not monitores:
+                return
+
+        carpeta_portrait, carpeta_landscape = carpetas_activas()
+        noche = carpeta_portrait != CARPETA_IMAGENES_PORTRAIT or carpeta_landscape != CARPETA_IMAGENES_NORMALES
+
+        imagenes_landscape = marcas.filtrar(obtener_imagenes(carpeta_landscape))
+        imagenes_portrait  = marcas.filtrar(obtener_imagenes(carpeta_portrait))
+
+        if noche and not imagenes_landscape and not imagenes_portrait:
+            # Carpetas de noche vacías: mejor mostrar las de día que nada.
+            logger.warning("Las carpetas de noche no tienen imágenes; se usan las de día")
+            carpeta_portrait, carpeta_landscape = CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
+            imagenes_landscape = marcas.filtrar(obtener_imagenes(carpeta_landscape))
+            imagenes_portrait  = marcas.filtrar(obtener_imagenes(carpeta_portrait))
 
         if not imagenes_landscape and not imagenes_portrait:
-            logger.warning("No se encontraron imágenes en ninguna carpeta")
+            logger.warning("No hay imágenes disponibles (carpetas vacías o todas excluidas)")
             return
 
         dw = _crear_interfaz()
@@ -401,23 +567,27 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
             _cargar_historial()
 
         # Imágenes ya asignadas en esta ronda, para no repetir entre monitores
-        usadas: set[str] = set()
+        usadas: set[str] = {
+            img for m, img in current_wallpapers.items() if m not in monitores
+        }
 
         for monitor_id in monitores:
             orientacion = obtener_orientacion_monitor(monitor_id)
 
             if orientacion == "portrait" and imagenes_portrait:
                 pool  = imagenes_portrait
-                clave = CARPETA_IMAGENES_PORTRAIT
+                clave = carpeta_portrait
             elif imagenes_landscape:
                 pool  = imagenes_landscape
-                clave = CARPETA_IMAGENES_NORMALES
+                clave = carpeta_landscape
             else:
                 # Fallback a portrait si no hay landscape disponible
                 pool  = imagenes_portrait
-                clave = CARPETA_IMAGENES_PORTRAIT
+                clave = carpeta_portrait
 
             img = siguiente_imagen(os.path.abspath(clave), pool, usadas)
+            if img is None:
+                continue
             usadas.add(img)
 
             # Un fallo en un monitor no debe impedir cambiar los demás.
@@ -430,6 +600,7 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
             logger.info(f"Monitor [{monitor_id[-30:]}] ({orientacion}) → {os.path.basename(img)}")
 
         _guardar_historial()
+        _notificar_cambio()
 
     except comtypes.COMError as e:
         logger.error(f"Error COM al cambiar wallpaper: {e}")
@@ -475,6 +646,7 @@ def poner_negro() -> None:
                     logger.info(f"Monitor [{monitor_id[-30:]}] → Negro")
                 except Exception:
                     logger.exception(f"No se pudo poner negro en el monitor …{monitor_id[-30:]}")
+            _notificar_cambio()
         else:
             # Sin monitores detectados por COM: usar el color de fondo
             dw.SetBackgroundColor(0)
@@ -485,6 +657,28 @@ def poner_negro() -> None:
     finally:
         _wallpaper_lock.release()
 
+# ─── Favoritos y excluidos ──────────────────────────────────────────────────────
+
+def es_imagen_negro(ruta: str) -> bool:
+    return os.path.basename(ruta) == "wallpaperchanger_negro.png"
+
+
+def excluir_y_reemplazar(ruta: str) -> None:
+    """
+    Excluye la imagen y cambia enseguida los monitores que la tienen puesta.
+    Hace COM, así que conviene llamarla en un hilo aparte (no en el de Tk).
+    """
+    marcas.marcar_excluido(ruta, True)
+    clave = os.path.normcase(os.path.abspath(ruta))
+    afectados = [
+        m for m, img in list(current_wallpapers.items())
+        if os.path.normcase(os.path.abspath(img)) == clave
+    ]
+    if afectados:
+        cambiar_wallpaper(solo_monitores=afectados)
+    else:
+        _notificar_cambio()
+
 # ─── Bucle principal ──────────────────────────────────────────────────────────
 
 def bucle_wallpaper() -> None:
@@ -493,19 +687,32 @@ def bucle_wallpaper() -> None:
     COM se inicializa en este hilo via _crear_interfaz().
     Ninguna excepción debe terminar este hilo: se registra y se sigue.
     """
+    global proximo_cambio
     logger.info("Hilo de cambio de wallpaper iniciado")
     while True:
+        proximo_cambio = None
         try:
             cambiar_wallpaper()
         except Exception:
             logger.exception("Error en el bucle de wallpaper; se reintentará en el próximo ciclo")
         try:
-            wait_result = trigger_event.wait(timeout=intervalo_actual)
+            espera = float(intervalo_actual)
+            # Con horario día/noche, despertar justo al pasar de día a noche
+            # (o al revés) para cambiar a la otra carpeta sin esperar el intervalo.
+            hasta_horario = segundos_hasta_cambio_de_horario()
+            if hasta_horario is not None and hasta_horario < espera:
+                espera = hasta_horario + 1
+            proximo_cambio = time.monotonic() + espera
+            wait_result = trigger_event.wait(timeout=espera)
             if wait_result:
                 trigger_event.clear()
                 logger.info("Cambio de wallpaper disparado manualmente")
+            elif espera < intervalo_actual:
+                logger.info("Cambio de horario día/noche: el próximo wallpaper es de %s",
+                            "noche" if es_de_noche() else "día")
         except Exception:
             # p.ej. intervalo_actual inválido en el JSON; evitar un bucle caliente.
             logger.exception("Error esperando el próximo cambio; usando 300 s")
+            proximo_cambio = time.monotonic() + 300
             if trigger_event.wait(timeout=300):
                 trigger_event.clear()
