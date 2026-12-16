@@ -11,7 +11,11 @@ build_exe_options = {
     "excludes": ["flask", "jinja2", "werkzeug"],  # Explicitly exclude web dependencies
     # wallpaper_config.json no se incluye: la app lo crea junto al .exe
     # la primera vez que se guarda la configuración.
-    "include_files": []
+    # Iconos junto al .exe para la bandeja (png) y la ventana (ico)
+    "include_files": [
+        ("assets/icon.png", "assets/icon.png"),
+        ("assets/icon.ico", "assets/icon.ico"),
+    ]
 }
 
 base = None
@@ -23,5 +27,5 @@ setup(
     version="2.0",
     description="Automatic Wallpaper Changer with System Tray",
     options={"build_exe": build_exe_options},
-    executables=[Executable("app.py", base=base, icon=None)]
+    executables=[Executable("app.py", base=base, icon="assets/icon.ico")]
 )

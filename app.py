@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import queue
 import logging
@@ -15,13 +16,32 @@ logger = logging.getLogger(__name__)
 # Cada cuánto el hilo de Tkinter revisa acciones pedidas desde la bandeja (ms)
 UI_QUEUE_POLL_MS = 100
 
+def resource_path(relative_path):
+    """Resuelve una ruta de recurso tanto en modo script como en el .exe compilado."""
+    if getattr(sys, "frozen", False):
+        base_path = os.path.dirname(sys.executable)
+    else:
+        base_path = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base_path, relative_path)
+
+
 def create_icon_image(width, height, color1, color2):
-    """Generates a simple icon for the system tray."""
+    """Genera un icono simple de respaldo por si no se encuentra assets/icon.png."""
     image = Image.new('RGB', (width, height), color1)
     dc = ImageDraw.Draw(image)
     dc.rectangle((width // 2, 0, width, height // 2), fill=color2)
     dc.rectangle((0, height // 2, width // 2, height), fill=color2)
     return image
+
+
+def load_tray_icon():
+    """Carga el icono personalizado de la bandeja; si falta el archivo, usa uno simple."""
+    icon_path = resource_path(os.path.join("assets", "icon.png"))
+    try:
+        return Image.open(icon_path)
+    except Exception as e:
+        logger.warning("No se pudo cargar el icono personalizado (%s): %s", icon_path, e)
+        return create_icon_image(64, 64, '#1e1e1e', '#4CAF50')
 
 class WallpaperApp:
     def __init__(self, root):
@@ -34,6 +54,12 @@ class WallpaperApp:
         
         # Intercept the 'X' button to hide instead of close
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
+
+        # Icono de la ventana (Windows; iconbitmap necesita un .ico)
+        try:
+            self.root.iconbitmap(resource_path(os.path.join("assets", "icon.ico")))
+        except Exception as e:
+            logger.warning("No se pudo aplicar el icono de la ventana: %s", e)
         
         # Prevent garbage collection of images
         self.preview_images = []
@@ -274,7 +300,7 @@ class WallpaperApp:
             pystray.MenuItem("Salir", self.exit_app)
         )
         
-        icon_image = create_icon_image(64, 64, '#1e1e1e', '#4CAF50')
+        icon_image = load_tray_icon()
         self.icon = pystray.Icon("WallpaperChanger", icon_image, "Wallpaper Changer", menu)
         
         threading.Thread(target=self.icon.run, daemon=True).start()
