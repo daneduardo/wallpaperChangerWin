@@ -1,13 +1,19 @@
 import os
 import json
+import queue
+import logging
 import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import pystray
 from PIL import Image, ImageDraw, ImageTk
 import mywallpaperchanger as wpc
+import sistema
 
-CONFIG_FILE = "wallpaper_config.json"
+logger = logging.getLogger(__name__)
+
+# Cada cuánto el hilo de Tkinter revisa acciones pedidas desde la bandeja (ms)
+UI_QUEUE_POLL_MS = 100
 
 def create_icon_image(width, height, color1, color2):
     """Generates a simple icon for the system tray."""
@@ -23,7 +29,7 @@ class WallpaperApp:
         self.root.title("Wallpaper Changer Settings")
         
         # Expanded window size to accommodate image previews
-        self.root.geometry("650x500")
+        self.root.geometry("650x540")
         self.root.resizable(False, False)
         
         # Intercept the 'X' button to hide instead of close
@@ -31,6 +37,11 @@ class WallpaperApp:
         
         # Prevent garbage collection of images
         self.preview_images = []
+
+        # Tkinter no es thread-safe: los callbacks de pystray corren en otro
+        # hilo, así que encolan funciones aquí y el hilo de Tk las ejecuta.
+        self._ui_queue: "queue.Queue" = queue.Queue()
+        self.root.after(UI_QUEUE_POLL_MS, self._process_ui_queue)
 
         self.apply_theme()
         self.setup_ui()
@@ -45,6 +56,23 @@ class WallpaperApp:
 
         # Thread 1: Setup and start Tray Icon
         self.setup_tray()
+
+    def run_on_ui_thread(self, func, *args):
+        """Programa func(*args) para ejecutarse en el hilo de Tkinter."""
+        self._ui_queue.put((func, args))
+
+    def _process_ui_queue(self):
+        try:
+            while True:
+                func, args = self._ui_queue.get_nowait()
+                try:
+                    func(*args)
+                except Exception:
+                    logger.exception(f"Error ejecutando {getattr(func, '__name__', func)} en la UI")
+        except queue.Empty:
+            pass
+        finally:
+            self.root.after(UI_QUEUE_POLL_MS, self._process_ui_queue)
 
     def apply_theme(self):
         """Applies a sleek dark mode theme suitable for high-performance setups."""
@@ -109,6 +137,13 @@ class WallpaperApp:
         ttk.Entry(settings_frame, textvariable=self.landscape_var).grid(row=2, column=1, sticky=tk.EW, pady=8, padx=10)
         ttk.Button(settings_frame, text="Examinar", command=lambda: self.browse_folder(self.landscape_var)).grid(row=2, column=2, pady=8)
         
+        self.autostart_var = tk.BooleanVar(value=sistema.inicio_automatico_activo())
+        ttk.Checkbutton(
+            settings_frame,
+            text="Iniciar con Windows",
+            variable=self.autostart_var
+        ).grid(row=3, column=0, columnspan=3, sticky=tk.W, pady=(8, 0))
+
         settings_frame.columnconfigure(1, weight=1)
 
         # --- Preview Section ---
@@ -140,7 +175,8 @@ class WallpaperApp:
             return
 
         col = 0
-        for monitor_id, img_path in wpc.current_wallpapers.items():
+        # Copia: el hilo de wallpaper puede modificar el dict mientras iteramos
+        for monitor_id, img_path in list(wpc.current_wallpapers.items()):
             if os.path.exists(img_path):
                 try:
                     # Open and resize image
@@ -165,7 +201,7 @@ class WallpaperApp:
                     
                     col += 1
                 except Exception as e:
-                    print(f"Error cargando preview de {img_path}: {e}")
+                    logger.warning(f"Error cargando preview de {img_path}: {e}")
 
     def save_config(self):
         selected_label = self.interval_combo.get()
@@ -178,43 +214,62 @@ class WallpaperApp:
         }
         
         try:
-            with open(CONFIG_FILE, 'w') as f:
-                json.dump(data, f, indent=4)
+            wpc.guardar_configuracion(data)
             
             wpc.intervalo_actual = data['intervalo']
             wpc.CARPETA_IMAGENES_PORTRAIT = data['carpeta_portrait']
             wpc.CARPETA_IMAGENES_NORMALES = data['carpeta_normales']
             wpc.trigger_event.set()
+
+            try:
+                sistema.configurar_inicio_automatico(self.autostart_var.get())
+            except OSError as e:
+                messagebox.showwarning("Aviso", f"No se pudo cambiar el inicio con Windows: {e}")
             
             messagebox.showinfo("Éxito", "Configuración guardada y aplicada.")
             self.hide_window()
         except Exception as e:
+            logger.exception("No se pudo guardar la configuración")
             messagebox.showerror("Error", f"No se pudo guardar la configuración: {e}")
 
     def show_window(self):
+        """Debe llamarse desde el hilo de Tkinter (usar run_on_ui_thread desde la bandeja)."""
         # Refresh the images right before showing the window
         self.refresh_previews()
-        self.root.after(0, self.root.deiconify)
-        self.root.after(0, self.root.lift)
+        self.autostart_var.set(sistema.inicio_automatico_activo())
+        self.root.deiconify()
+        self.root.lift()
 
     def hide_window(self):
         self.root.withdraw()
 
-    def exit_app(self, icon, item):
-        icon.stop()
+    def _quit_ui(self):
         self.root.quit()
-        os._exit(0)
+        self.root.destroy()
+
+    def _refresh_if_visible(self):
+        if self.root.winfo_viewable():
+            self.root.after(1000, self.refresh_previews)
+
+    # ─── Callbacks de la bandeja (corren en el hilo de pystray) ─────────────
+
+    def on_tray_settings(self, icon, item):
+        self.run_on_ui_thread(self.show_window)
+
+    def exit_app(self, icon, item):
+        logger.info("Saliendo de la aplicación")
+        icon.stop()
+        self.run_on_ui_thread(self._quit_ui)
 
     def next_wallpaper(self, icon, item):
         wpc.trigger_event.set()
         # If the window is currently visible, update the previews automatically
-        if self.root.winfo_viewable():
-            self.root.after(1000, self.refresh_previews)
+        self.run_on_ui_thread(self._refresh_if_visible)
 
     def setup_tray(self):
         menu = pystray.Menu(
             pystray.MenuItem("Siguiente Wallpaper", self.next_wallpaper),
-            pystray.MenuItem("Configuración", lambda icon, item: self.show_window()),
+            pystray.MenuItem("Configuración", self.on_tray_settings),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Salir", self.exit_app)
         )
@@ -225,6 +280,22 @@ class WallpaperApp:
         threading.Thread(target=self.icon.run, daemon=True).start()
 
 if __name__ == "__main__":
+    wpc.configurar_logging()
+    if not sistema.adquirir_instancia_unica():
+        aviso = tk.Tk()
+        aviso.withdraw()
+        messagebox.showinfo(
+            "Wallpaper Changer",
+            "Wallpaper Changer ya se está ejecutando.\nBúscalo en la bandeja del sistema."
+        )
+        aviso.destroy()
+        raise SystemExit(0)
+
+    sistema.actualizar_ruta_inicio()
     root = tk.Tk()
     app = WallpaperApp(root)
     root.mainloop()
+    # Los hilos de wallpaper y bandeja son daemon; os._exit asegura que el
+    # proceso no quede colgado por COM/pystray al cerrar.
+    logging.shutdown()
+    os._exit(0)
