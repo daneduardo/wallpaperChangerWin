@@ -13,6 +13,8 @@ from PIL import Image, ImageDraw
 import mywallpaperchanger as wpc
 import sistema
 import monitores_info
+import marcas
+from marcas_ui import VentanaMarcas
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +101,7 @@ class WallpaperApp:
         # Wallpapers mostrados en las previews, para refrescarlas solo si cambian
         self._previews_mostradas = None
         self._contador_activo = False
+        self.ventana_marcas = None
 
         # Tkinter no es thread-safe: los callbacks de pystray corren en otro
         # hilo, así que encolan funciones aquí y el hilo de Tk las ejecuta.
@@ -227,7 +230,11 @@ class WallpaperApp:
             variable=self.autostart_var,
             font=self.fuente,
             progress_color=COLOR_ACENTO
-        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(10, 0))
+
+        self._boton_secundario(
+            settings_frame, "Favoritos y excluidos", self.abrir_ventana_marcas, ancho=170
+        ).grid(row=3, column=1, columnspan=2, sticky="e", pady=(10, 0))
 
         settings_frame.columnconfigure(1, weight=1)
 
@@ -436,6 +443,9 @@ class WallpaperApp:
                     text_color=COLOR_TEXTO_SECUNDARIO
                 ).pack(padx=10, pady=(0, 10))
 
+                if not wpc.es_imagen_negro(img_path):
+                    self._crear_botones_marca(tarjeta, img_path)
+
                 col += 1
             except Exception as e:
                 logger.warning(f"Error cargando preview de {img_path}: {e}")
@@ -469,6 +479,60 @@ class WallpaperApp:
         if not self._contador_activo:
             self._contador_activo = True
             self.root.after(CONTADOR_MS, self._actualizar_contador)
+
+    def _crear_botones_marca(self, tarjeta, img_path):
+        """Botones Favorito / Excluir debajo de la preview de un monitor."""
+        botones = ctk.CTkFrame(tarjeta, fg_color="transparent")
+        botones.pack(padx=10, pady=(0, 10))
+        es_fav = marcas.es_favorito(img_path)
+        ctk.CTkButton(
+            botones,
+            text="★ Quitar favorito" if es_fav else "☆ Favorito",
+            command=lambda: self.alternar_favorito(img_path),
+            width=120, height=28, corner_radius=8, font=self.fuente_pequena,
+            fg_color=COLOR_ACENTO if es_fav else COLOR_BOTON_SECUNDARIO,
+            hover_color=COLOR_ACENTO_HOVER if es_fav else COLOR_BOTON_SECUNDARIO_HOVER,
+            text_color="white" if es_fav else ("gray10", "gray92"),
+        ).pack(side="left", padx=(0, 4))
+        ctk.CTkButton(
+            botones, text="Excluir", command=lambda: self.excluir_en_segundo_plano(img_path),
+            width=80, height=28, corner_radius=8, font=self.fuente_pequena,
+            fg_color=COLOR_BOTON_SECUNDARIO, hover_color=COLOR_BOTON_SECUNDARIO_HOVER,
+            text_color=("gray10", "gray92"),
+        ).pack(side="left")
+
+    # ─── Favoritos y excluidos ──────────────────────────────────────────────
+
+    def alternar_favorito(self, img_path):
+        marcas.marcar_favorito(img_path, not marcas.es_favorito(img_path))
+        self.marcas_cambiadas()
+
+    def excluir_en_segundo_plano(self, img_path):
+        """Excluye la imagen y cambia los monitores que la muestran, sin bloquear la UI."""
+        def tarea():
+            wpc.excluir_y_reemplazar(img_path)
+            self.run_on_ui_thread(self.marcas_cambiadas)
+        threading.Thread(target=tarea, daemon=True, name="Excluir").start()
+
+    def marcas_cambiadas(self):
+        """Refresca previews, ventana de marcas y menú de la bandeja (hilo de Tk)."""
+        if self.root.winfo_viewable():
+            self.refresh_previews()
+        if self.ventana_marcas is not None:
+            self.ventana_marcas.recargar()
+        self._actualizar_menu_bandeja()
+
+    def abrir_ventana_marcas(self):
+        if self.ventana_marcas is not None and self.ventana_marcas.win.winfo_exists():
+            self.ventana_marcas.recargar()
+            self.ventana_marcas.win.deiconify()
+            self.ventana_marcas.win.lift()
+            return
+        self.ventana_marcas = VentanaMarcas(
+            self.root,
+            al_cambiar=self.marcas_cambiadas,
+            icono=resource_path(os.path.join("assets", "icon.ico")),
+        )
 
     def save_config(self):
         selected_label = self.interval_combo.get()
@@ -569,9 +633,56 @@ class WallpaperApp:
     def set_black(self, icon, item):
         self.poner_negro_en_segundo_plano()
 
+    def tray_alternar_favorito(self, img_path):
+        marcas.marcar_favorito(img_path, not marcas.es_favorito(img_path))
+        self.run_on_ui_thread(self.marcas_cambiadas)
+
+    def tray_excluir(self, img_path):
+        self.run_on_ui_thread(self.excluir_en_segundo_plano, img_path)
+
+    def _menu_wallpaper_actual(self):
+        """Submenú dinámico: un elemento por monitor con Favorito / Excluir."""
+        actuales = [
+            (m, img) for m, img in list(wpc.current_wallpapers.items())
+            if not wpc.es_imagen_negro(img)
+        ]
+        if not actuales:
+            yield pystray.MenuItem("(sin wallpaper)", None, enabled=False)
+            return
+
+        def accion_fav(img):
+            return lambda icon, item: self.tray_alternar_favorito(img)
+
+        def marcado_fav(img):
+            return lambda item: marcas.es_favorito(img)
+
+        def accion_excluir(img):
+            return lambda icon, item: self.tray_excluir(img)
+
+        for i, (_, img) in enumerate(actuales):
+            nombre = os.path.basename(img)
+            if len(nombre) > 40:
+                nombre = nombre[:37] + "..."
+            etiqueta = f"Monitor {i + 1}: {nombre}" if len(actuales) > 1 else nombre
+            yield pystray.MenuItem(etiqueta, pystray.Menu(
+                pystray.MenuItem("Favorito", accion_fav(img), checked=marcado_fav(img)),
+                pystray.MenuItem("Excluir (no volver a mostrar)", accion_excluir(img)),
+            ))
+
+    def _actualizar_menu_bandeja(self):
+        # En Windows pystray arma el menú de antemano: hay que regenerarlo
+        # cuando cambian los wallpapers para que el submenú muestre los actuales.
+        icon = getattr(self, "icon", None)
+        if icon is not None:
+            try:
+                icon.update_menu()
+            except Exception:
+                logger.exception("No se pudo actualizar el menú de la bandeja")
+
     def setup_tray(self):
         menu = pystray.Menu(
             pystray.MenuItem("Siguiente Wallpaper", self.next_wallpaper),
+            pystray.MenuItem("Wallpaper actual", pystray.Menu(self._menu_wallpaper_actual)),
             pystray.MenuItem("Configuración", self.on_tray_settings),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Negro", self.set_black),
@@ -581,6 +692,7 @@ class WallpaperApp:
         
         icon_image = load_tray_icon()
         self.icon = pystray.Icon("WallpaperChanger", icon_image, "Wallpaper Changer", menu)
+        wpc.al_cambiar_wallpapers.append(self._actualizar_menu_bandeja)
         
         threading.Thread(target=self.icon.run, daemon=True).start()
 

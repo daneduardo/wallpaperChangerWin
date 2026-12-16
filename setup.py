@@ -10,7 +10,7 @@ build_exe_options = {
         # deben copiarse completos; darkdetect detecta el modo de Windows.
         "customtkinter", "darkdetect",
     ],
-    "includes": ["ctypes.wintypes", "comtypes.client", "sistema", "mywallpaperchanger", "monitores_info"],
+    "includes": ["ctypes.wintypes", "comtypes.client", "sistema", "mywallpaperchanger", "monitores_info", "marcas", "marcas_ui"],
     "excludes": ["flask", "jinja2", "werkzeug"],  # Explicitly exclude web dependencies
     # wallpaper_config.json no se incluye: la app lo crea junto al .exe
     # la primera vez que se guarda la configuración.

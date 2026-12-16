@@ -12,7 +12,9 @@ import comtypes
 import comtypes.client
 from comtypes import GUID, IUnknown, COMMETHOD, HRESULT
 from ctypes import POINTER, c_wchar_p
+from collections import Counter
 from PIL import Image
+import marcas
 
 # ─── Logging ──────────────────────────────────────────────────────────────────
 
@@ -190,6 +192,17 @@ _vistas: dict[str, list[str]] = {}
 _ultima_mostrada: dict[str, str] = {}
 HISTORIAL_FILE = "wallpaper_historial.json"
 
+# Funciones a llamar (sin argumentos) cada vez que cambian los wallpapers;
+# la bandeja la usa para refrescar su menú. Se llaman desde el hilo que cambió.
+al_cambiar_wallpapers: list = []
+
+def _notificar_cambio() -> None:
+    for funcion in list(al_cambiar_wallpapers):
+        try:
+            funcion()
+        except Exception:
+            logger.exception("Error notificando cambio de wallpaper")
+
 # ─── COM helpers ─────────────────────────────────────────────────────────────
 
 def _crear_interfaz() -> IDesktopWallpaper:
@@ -249,6 +262,7 @@ def cargar_configuracion():
                 CARPETA_IMAGENES_NORMALES_NOCHE = config.get('carpeta_normales_noche', CARPETA_IMAGENES_NORMALES_NOCHE)
         except Exception as e:
             logger.error(f"Error cargando configuración: {e}")
+    marcas.cargar(CONFIG_DIR)
 
 # ─── Horario día / noche ─────────────────────────────────────────────────────
 
@@ -403,37 +417,74 @@ def _guardar_historial() -> None:
     except Exception as e:
         logger.warning(f"No se pudo guardar el historial de wallpapers: {e}")
 
-def siguiente_imagen(clave: str, pool: list[str], evitar: set[str] = frozenset()) -> str:
+def _hay_vecinos_iguales(bolsa: list[str]) -> bool:
+    return any(bolsa[i] == bolsa[i - 1] for i in range(1, len(bolsa)))
+
+
+def _barajar_ronda(pool: list[str], ultima: str | None) -> list[str]:
+    """
+    Arma una ronda nueva: cada imagen aparece marcas.repeticiones() veces
+    (los favoritos dos). Intenta que las copias de un favorito no queden
+    seguidas y que la primera en salir no sea la última mostrada.
+    """
+    bolsa = [img for img in pool for _ in range(marcas.repeticiones(img))]
+    for _ in range(50):
+        random.shuffle(bolsa)
+        if not _hay_vecinos_iguales(bolsa) and (len(set(bolsa)) < 2 or bolsa[-1] != ultima):
+            break
+    return bolsa
+
+
+def _insertar_separado(bolsa: list[str], img: str) -> None:
+    """Inserta img en una posición aleatoria, evitando dejarla junto a otra copia suya."""
+    pos = random.randint(0, len(bolsa))
+    for _ in range(20):
+        antes = bolsa[pos - 1] if pos > 0 else None
+        despues = bolsa[pos] if pos < len(bolsa) else None
+        if img not in (antes, despues):
+            break
+        pos = random.randint(0, len(bolsa))
+    bolsa.insert(pos, img)
+
+
+def siguiente_imagen(clave: str, pool: list[str], evitar: set[str] = frozenset()) -> str | None:
     """
     Devuelve la siguiente imagen de la bolsa `clave` (una por carpeta).
     No repite ninguna imagen hasta que se hayan mostrado todas las del pool.
+    - Imágenes excluidas no salen; los favoritos salen dos veces por ronda.
     - Imágenes borradas de la carpeta se quitan de la bolsa.
     - Imágenes nuevas se agregan a la bolsa en una posición aleatoria.
     - Al rebarajar, evita que la primera sea la última mostrada.
     - `evitar` permite no repetir la imagen que ya tiene otro monitor.
+    Devuelve None si no queda ninguna imagen disponible.
     """
-    bolsa     = _bolsas.get(clave, [])
-    vistas    = _vistas.get(clave, [])
-    actuales  = set(pool)
-    conocidas = set(bolsa) | set(vistas)
+    pool     = marcas.filtrar(pool)
+    if not pool:
+        return None
+    bolsa    = _bolsas.get(clave, [])
+    vistas   = _vistas.get(clave, [])
+    actuales = set(pool)
 
-    # Quitar imágenes que ya no existen
-    bolsa = [img for img in bolsa if img in actuales]
+    # Quitar imágenes que ya no existen (o que se excluyeron)
+    bolsa  = [img for img in bolsa if img in actuales]
     vistas = [img for img in vistas if img in actuales]
 
-    # Agregar imágenes nuevas en posiciones aleatorias
+    # Ajustar cuántas veces queda cada imagen en esta ronda: agrega las
+    # nuevas, una copia extra si se marcó favorito y quita la copia extra
+    # si se desmarcó.
+    en_bolsa  = Counter(bolsa)
+    en_vistas = Counter(vistas)
     for img in pool:
-        if img not in conocidas:
-            bolsa.insert(random.randint(0, len(bolsa)), img)
+        faltan = marcas.repeticiones(img) - en_vistas[img] - en_bolsa[img]
+        for _ in range(faltan):
+            _insertar_separado(bolsa, img)
+        for _ in range(min(-faltan, en_bolsa[img])):
+            bolsa.remove(img)
 
     if not bolsa:
         # Se mostraron todas: nueva ronda barajada
-        bolsa = list(pool)
-        random.shuffle(bolsa)
+        bolsa  = _barajar_ronda(pool, _ultima_mostrada.get(clave))
         vistas = []
-        ultima = _ultima_mostrada.get(clave)
-        if len(bolsa) > 1 and bolsa[-1] == ultima:
-            bolsa[0], bolsa[-1] = bolsa[-1], bolsa[0]
 
     # Sacar desde el final; si choca con otro monitor, tomar otra de la bolsa
     idx = len(bolsa) - 1
@@ -451,17 +502,19 @@ def siguiente_imagen(clave: str, pool: list[str], evitar: set[str] = frozenset()
 
 # ─── Cambio de wallpaper ──────────────────────────────────────────────────────
 
-def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
+def cambiar_wallpaper(posicion: int = DWPOS_FILL, solo_monitores: list[str] | None = None) -> None:
     """
     Asigna un wallpaper aleatorio distinto a cada monitor via COM.
     Elige automáticamente portrait o landscape según la orientación del monitor.
     Incluye debounce y lock para evitar race conditions.
+    Con `solo_monitores` cambia solo esos monitores (sin debounce), p. ej.
+    al excluir la imagen que tienen puesta.
     """
     global current_wallpapers, _last_change_time
 
     # Debounce
     now = time.monotonic()
-    if now - _last_change_time < DEBOUNCE_SECONDS:
+    if solo_monitores is None and now - _last_change_time < DEBOUNCE_SECONDS:
         logger.debug("Cambio ignorado: demasiado rápido (debounce)")
         return
 
@@ -478,21 +531,26 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
             logger.warning("No se detectaron monitores")
             return
 
+        if solo_monitores is not None:
+            monitores = [m for m in monitores if m in solo_monitores]
+            if not monitores:
+                return
+
         carpeta_portrait, carpeta_landscape = carpetas_activas()
         noche = carpeta_portrait != CARPETA_IMAGENES_PORTRAIT or carpeta_landscape != CARPETA_IMAGENES_NORMALES
 
-        imagenes_landscape = obtener_imagenes(carpeta_landscape)
-        imagenes_portrait  = obtener_imagenes(carpeta_portrait)
+        imagenes_landscape = marcas.filtrar(obtener_imagenes(carpeta_landscape))
+        imagenes_portrait  = marcas.filtrar(obtener_imagenes(carpeta_portrait))
 
         if noche and not imagenes_landscape and not imagenes_portrait:
             # Carpetas de noche vacías: mejor mostrar las de día que nada.
             logger.warning("Las carpetas de noche no tienen imágenes; se usan las de día")
             carpeta_portrait, carpeta_landscape = CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
-            imagenes_landscape = obtener_imagenes(carpeta_landscape)
-            imagenes_portrait  = obtener_imagenes(carpeta_portrait)
+            imagenes_landscape = marcas.filtrar(obtener_imagenes(carpeta_landscape))
+            imagenes_portrait  = marcas.filtrar(obtener_imagenes(carpeta_portrait))
 
         if not imagenes_landscape and not imagenes_portrait:
-            logger.warning("No se encontraron imágenes en ninguna carpeta")
+            logger.warning("No hay imágenes disponibles (carpetas vacías o todas excluidas)")
             return
 
         dw = _crear_interfaz()
@@ -502,7 +560,9 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
             _cargar_historial()
 
         # Imágenes ya asignadas en esta ronda, para no repetir entre monitores
-        usadas: set[str] = set()
+        usadas: set[str] = {
+            img for m, img in current_wallpapers.items() if m not in monitores
+        }
 
         for monitor_id in monitores:
             orientacion = obtener_orientacion_monitor(monitor_id)
@@ -519,6 +579,8 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
                 clave = carpeta_portrait
 
             img = siguiente_imagen(os.path.abspath(clave), pool, usadas)
+            if img is None:
+                continue
             usadas.add(img)
 
             # Un fallo en un monitor no debe impedir cambiar los demás.
@@ -531,6 +593,7 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
             logger.info(f"Monitor [{monitor_id[-30:]}] ({orientacion}) → {os.path.basename(img)}")
 
         _guardar_historial()
+        _notificar_cambio()
 
     except comtypes.COMError as e:
         logger.error(f"Error COM al cambiar wallpaper: {e}")
@@ -576,6 +639,7 @@ def poner_negro() -> None:
                     logger.info(f"Monitor [{monitor_id[-30:]}] → Negro")
                 except Exception:
                     logger.exception(f"No se pudo poner negro en el monitor …{monitor_id[-30:]}")
+            _notificar_cambio()
         else:
             # Sin monitores detectados por COM: usar el color de fondo
             dw.SetBackgroundColor(0)
@@ -585,6 +649,28 @@ def poner_negro() -> None:
         logger.exception("Error al poner el fondo negro")
     finally:
         _wallpaper_lock.release()
+
+# ─── Favoritos y excluidos ──────────────────────────────────────────────────────
+
+def es_imagen_negro(ruta: str) -> bool:
+    return os.path.basename(ruta) == "wallpaperchanger_negro.png"
+
+
+def excluir_y_reemplazar(ruta: str) -> None:
+    """
+    Excluye la imagen y cambia enseguida los monitores que la tienen puesta.
+    Hace COM, así que conviene llamarla en un hilo aparte (no en el de Tk).
+    """
+    marcas.marcar_excluido(ruta, True)
+    clave = os.path.normcase(os.path.abspath(ruta))
+    afectados = [
+        m for m, img in list(current_wallpapers.items())
+        if os.path.normcase(os.path.abspath(img)) == clave
+    ]
+    if afectados:
+        cambiar_wallpaper(solo_monitores=afectados)
+    else:
+        _notificar_cambio()
 
 # ─── Bucle principal ──────────────────────────────────────────────────────────
 
