@@ -15,4 +15,9 @@ A lightweight, native Windows application that automatically manages and changes
 To run or build this project from source, you will need **Python 3** (tested on 3.14) and the following dependencies:
 
 ```bash
-pip install pystray Pillow cx_Freeze comtypes
+pip install -r requirements.txt
+```
+
+## Configuration
+
+Settings are stored per user in `%APPDATA%\WallpaperChanger\wallpaper_config.json`. If an older `wallpaper_config.json` is found in the working directory and no file exists in `%APPDATA%` yet, it is copied there automatically on first run.
