@@ -168,6 +168,9 @@ class IDesktopWallpaper(IUnknown):
 intervalo_actual  = 300
 trigger_event     = threading.Event()
 current_wallpapers: dict[str, str] = {}
+# Momento (time.monotonic) del próximo cambio automático; None si no se sabe.
+# Lo usa la UI para mostrar la cuenta regresiva.
+proximo_cambio: float | None = None
 
 _wallpaper_lock   = threading.Lock()
 _last_change_time = 0.0
@@ -285,6 +288,15 @@ def obtener_orientacion_monitor(monitor_id: str) -> str:
     except Exception as e:
         logger.warning(f"No se pudo obtener orientación de …{monitor_id[-20:]}: {e}")
         return "landscape"  # fallback seguro
+
+def obtener_resolucion_monitor(monitor_id: str) -> tuple[int, int]:
+    """(ancho, alto) del monitor según su RECT; (0, 0) si no se puede leer."""
+    try:
+        rect = _crear_interfaz().GetMonitorRECT(monitor_id)
+        return rect.right - rect.left, rect.bottom - rect.top
+    except Exception as e:
+        logger.debug(f"No se pudo obtener la resolución de …{monitor_id[-20:]}: {e}")
+        return 0, 0
 
 # ─── Orden aleatorio sin repetición ──────────────────────────────────────────
 
@@ -493,13 +505,16 @@ def bucle_wallpaper() -> None:
     COM se inicializa en este hilo via _crear_interfaz().
     Ninguna excepción debe terminar este hilo: se registra y se sigue.
     """
+    global proximo_cambio
     logger.info("Hilo de cambio de wallpaper iniciado")
     while True:
+        proximo_cambio = None
         try:
             cambiar_wallpaper()
         except Exception:
             logger.exception("Error en el bucle de wallpaper; se reintentará en el próximo ciclo")
         try:
+            proximo_cambio = time.monotonic() + intervalo_actual
             wait_result = trigger_event.wait(timeout=intervalo_actual)
             if wait_result:
                 trigger_event.clear()
@@ -507,5 +522,6 @@ def bucle_wallpaper() -> None:
         except Exception:
             # p.ej. intervalo_actual inválido en el JSON; evitar un bucle caliente.
             logger.exception("Error esperando el próximo cambio; usando 300 s")
+            proximo_cambio = time.monotonic() + 300
             if trigger_event.wait(timeout=300):
                 trigger_event.clear()

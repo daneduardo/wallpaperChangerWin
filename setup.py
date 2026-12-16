@@ -5,9 +5,12 @@ build_exe_options = {
     "packages": [
         "os", "time", "random", "threading", "ctypes", 
         "pystray", "PIL", "json", "logging", "tkinter",
-        "comtypes", "winreg"
+        "comtypes", "winreg",
+        # Interfaz moderna: customtkinter trae temas (.json) y fuentes que
+        # deben copiarse completos; darkdetect detecta el modo de Windows.
+        "customtkinter", "darkdetect",
     ],
-    "includes": ["ctypes.wintypes", "comtypes.client", "sistema", "mywallpaperchanger"],
+    "includes": ["ctypes.wintypes", "comtypes.client", "sistema", "mywallpaperchanger", "monitores_info"],
     "excludes": ["flask", "jinja2", "werkzeug"],  # Explicitly exclude web dependencies
     # wallpaper_config.json no se incluye: la app lo crea junto al .exe
     # la primera vez que se guarda la configuración.

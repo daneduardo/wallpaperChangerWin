@@ -6,8 +6,9 @@ A lightweight, native Windows application that automatically manages and changes
 
 * **Multi-Monitor & Orientation Support:** Automatically detects if a monitor is in portrait or landscape mode and pulls images from the corresponding folders.
 * **System Tray Integration:** Runs silently in the background with a minimal footprint. Access the menu via the taskbar icon to skip wallpapers or open settings.
-* **Native Configuration UI:** A modern, dark-mode GUI built with Tkinter for easy configuration of intervals and directories.
-* **Live Previews:** The settings window dynamically generates thumbnails of the wallpapers currently active on each monitor.
+* **Modern Configuration UI:** Built with [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter): rounded controls and a light/dark theme that follows the Windows setting.
+* **Live Previews:** The settings window shows a thumbnail of the wallpaper on each monitor, with the monitor's name and resolution.
+* **Countdown:** The settings window shows how long until the next automatic change.
 * **Start with Windows:** Optional checkbox in the settings window to launch the app automatically when you sign in.
 * **Single Instance:** Launching the app a second time shows a notice instead of starting a duplicate tray icon.
 * **Zero Web Server Overhead:** Fully native application execution without the need for local web servers like Flask.
