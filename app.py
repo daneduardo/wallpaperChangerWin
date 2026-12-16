@@ -49,8 +49,8 @@ class WallpaperApp:
         self.root.title("Wallpaper Changer Settings")
         
         # Ventana más grande para que quepan las previews y el botón Guardar
-        self.root.geometry("720x700")
-        self.root.minsize(720, 700)
+        self.root.geometry("720x840")
+        self.root.minsize(720, 840)
         self.root.resizable(False, False)
         
         # Intercept the 'X' button to hide instead of close
@@ -70,6 +70,10 @@ class WallpaperApp:
         self._ui_queue: "queue.Queue" = queue.Queue()
         self.root.after(UI_QUEUE_POLL_MS, self._process_ui_queue)
 
+        # La configuración se carga antes de armar la ventana, para que
+        # los campos muestren lo guardado y no los valores por defecto.
+        wpc.cargar_configuracion()
+
         self.apply_theme()
         self.setup_ui()
         
@@ -77,7 +81,6 @@ class WallpaperApp:
         self.root.withdraw()
         
         # Thread 2: Start wallpaper worker daemon
-        wpc.cargar_configuracion()
         self.wallpaper_thread = threading.Thread(target=wpc.bucle_wallpaper, daemon=True)
         self.wallpaper_thread.start()
 
@@ -133,6 +136,7 @@ class WallpaperApp:
         # Inputs & Combobox
         style.configure("TEntry", fieldbackground=input_bg, foreground="white", borderwidth=1)
         style.configure("TCombobox", fieldbackground=input_bg, background="#333333", foreground="white", arrowcolor="white")
+        style.map("TCombobox", foreground=[('disabled', '#888888')], arrowcolor=[('disabled', '#666666')])
 
     def setup_ui(self):
         main_frame = ttk.Frame(self.root, padding="20")
@@ -174,6 +178,9 @@ class WallpaperApp:
         ).grid(row=3, column=0, columnspan=3, sticky=tk.W, pady=(8, 0))
 
         settings_frame.columnconfigure(1, weight=1)
+
+        # --- Horario día / noche ---
+        self.setup_horario_ui(main_frame)
 
         # --- Save Button ---
         # Se empaqueta antes que las previews y abajo, para que siempre se vea.
@@ -219,6 +226,72 @@ class WallpaperApp:
         self.preview_canvas.bind(
             "<Leave>", lambda e: self.preview_canvas.unbind_all("<MouseWheel>")
         )
+
+    def setup_horario_ui(self, parent):
+        """Opción para usar carpetas distintas de día y de noche."""
+        frame = ttk.LabelFrame(parent, text="Wallpapers de día y de noche", padding="15")
+        frame.pack(fill=tk.X, pady=(0, 15))
+
+        self.horario_var = tk.BooleanVar(value=wpc.HORARIO_ACTIVO)
+        ttk.Checkbutton(
+            frame,
+            text="Usar carpetas distintas de noche",
+            variable=self.horario_var,
+            command=self._actualizar_estado_horario,
+        ).grid(row=0, column=0, columnspan=3, sticky=tk.W)
+
+        horas_frame = ttk.Frame(frame)
+        horas_frame.grid(row=1, column=0, columnspan=3, sticky=tk.W, pady=(8, 0))
+        opciones_hora = [f"{h:02d}:{m:02d}" for h in range(24) for m in (0, 30)]
+
+        ttk.Label(horas_frame, text="Día desde:").pack(side=tk.LEFT)
+        self.hora_dia_var = tk.StringVar(value=wpc.HORA_DIA)
+        self.hora_dia_combo = ttk.Combobox(horas_frame, textvariable=self.hora_dia_var, values=opciones_hora, width=7)
+        self.hora_dia_combo.pack(side=tk.LEFT, padx=(8, 20))
+
+        ttk.Label(horas_frame, text="Noche desde:").pack(side=tk.LEFT)
+        self.hora_noche_var = tk.StringVar(value=wpc.HORA_NOCHE)
+        self.hora_noche_combo = ttk.Combobox(horas_frame, textvariable=self.hora_noche_var, values=opciones_hora, width=7)
+        self.hora_noche_combo.pack(side=tk.LEFT, padx=8)
+
+        self._horario_widgets = [self.hora_dia_combo, self.hora_noche_combo]
+
+        ttk.Label(frame, text="Portrait de noche:").grid(row=2, column=0, sticky=tk.W, pady=(8, 0))
+        self.portrait_noche_var = tk.StringVar(value=wpc.CARPETA_IMAGENES_PORTRAIT_NOCHE)
+        entry = ttk.Entry(frame, textvariable=self.portrait_noche_var)
+        entry.grid(row=2, column=1, sticky=tk.EW, pady=(8, 0), padx=10)
+        boton = ttk.Button(frame, text="Examinar", command=lambda: self.browse_folder(self.portrait_noche_var))
+        boton.grid(row=2, column=2, pady=(8, 0))
+        self._horario_widgets += [entry, boton]
+
+        ttk.Label(frame, text="Landscape de noche:").grid(row=3, column=0, sticky=tk.W, pady=(8, 0))
+        self.landscape_noche_var = tk.StringVar(value=wpc.CARPETA_IMAGENES_NORMALES_NOCHE)
+        entry = ttk.Entry(frame, textvariable=self.landscape_noche_var)
+        entry.grid(row=3, column=1, sticky=tk.EW, pady=(8, 0), padx=10)
+        boton = ttk.Button(frame, text="Examinar", command=lambda: self.browse_folder(self.landscape_noche_var))
+        boton.grid(row=3, column=2, pady=(8, 0))
+        self._horario_widgets += [entry, boton]
+
+        frame.columnconfigure(1, weight=1)
+        self._actualizar_estado_horario()
+
+    def _actualizar_estado_horario(self):
+        """Habilita los campos de horario solo si la opción está marcada."""
+        activo = self.horario_var.get()
+        for widget in self._horario_widgets:
+            if isinstance(widget, ttk.Combobox):
+                widget.configure(state="normal" if activo else "disabled")
+            else:
+                widget.state(["!disabled"] if activo else ["disabled"])
+
+    def _cargar_horario_en_ui(self):
+        """Refleja en la ventana la configuración cargada por el hilo de wallpaper."""
+        self.horario_var.set(wpc.HORARIO_ACTIVO)
+        self.hora_dia_var.set(wpc.HORA_DIA)
+        self.hora_noche_var.set(wpc.HORA_NOCHE)
+        self.portrait_noche_var.set(wpc.CARPETA_IMAGENES_PORTRAIT_NOCHE)
+        self.landscape_noche_var.set(wpc.CARPETA_IMAGENES_NORMALES_NOCHE)
+        self._actualizar_estado_horario()
 
     def browse_folder(self, string_var):
         folder = filedialog.askdirectory()
@@ -269,11 +342,26 @@ class WallpaperApp:
     def save_config(self):
         selected_label = self.interval_combo.get()
         interval_val = next((opt["value"] for opt in wpc.OPCIONES_TIEMPO if opt["label"] == selected_label), 300)
-        
+
+        hora_dia = wpc.normalizar_hora(self.hora_dia_var.get(), "")
+        hora_noche = wpc.normalizar_hora(self.hora_noche_var.get(), "")
+        if self.horario_var.get():
+            if not hora_dia or not hora_noche:
+                messagebox.showerror("Error", "Escribe las horas de día y de noche como HH:MM, por ejemplo 07:00.")
+                return
+            if hora_dia == hora_noche:
+                messagebox.showerror("Error", "La hora de día y la de noche no pueden ser iguales.")
+                return
+
         data = {
             'intervalo': interval_val,
             'carpeta_portrait': self.portrait_var.get(),
-            'carpeta_normales': self.landscape_var.get()
+            'carpeta_normales': self.landscape_var.get(),
+            'horario_activo': self.horario_var.get(),
+            'hora_dia': hora_dia or wpc.HORA_DIA,
+            'hora_noche': hora_noche or wpc.HORA_NOCHE,
+            'carpeta_portrait_noche': self.portrait_noche_var.get(),
+            'carpeta_normales_noche': self.landscape_noche_var.get(),
         }
         
         try:
@@ -282,6 +370,11 @@ class WallpaperApp:
             wpc.intervalo_actual = data['intervalo']
             wpc.CARPETA_IMAGENES_PORTRAIT = data['carpeta_portrait']
             wpc.CARPETA_IMAGENES_NORMALES = data['carpeta_normales']
+            wpc.HORARIO_ACTIVO = data['horario_activo']
+            wpc.HORA_DIA = data['hora_dia']
+            wpc.HORA_NOCHE = data['hora_noche']
+            wpc.CARPETA_IMAGENES_PORTRAIT_NOCHE = data['carpeta_portrait_noche']
+            wpc.CARPETA_IMAGENES_NORMALES_NOCHE = data['carpeta_normales_noche']
             wpc.trigger_event.set()
 
             try:
@@ -300,6 +393,7 @@ class WallpaperApp:
         # Refresh the images right before showing the window
         self.refresh_previews()
         self.autostart_var.set(sistema.inicio_automatico_activo())
+        self._cargar_horario_en_ui()
         self.root.deiconify()
         self.root.lift()
 

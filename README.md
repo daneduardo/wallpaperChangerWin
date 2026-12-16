@@ -8,6 +8,7 @@ A lightweight, native Windows application that automatically manages and changes
 * **System Tray Integration:** Runs silently in the background with a minimal footprint. Access the menu via the taskbar icon to skip wallpapers or open settings.
 * **Native Configuration UI:** A modern, dark-mode GUI built with Tkinter for easy configuration of intervals and directories.
 * **Live Previews:** The settings window dynamically generates thumbnails of the wallpapers currently active on each monitor.
+* **Day & Night Folders:** Optionally use different portrait/landscape folders at night, with configurable start times for day and night. The wallpaper switches right at the boundary.
 * **Start with Windows:** Optional checkbox in the settings window to launch the app automatically when you sign in.
 * **Single Instance:** Launching the app a second time shows a notice instead of starting a duplicate tray icon.
 * **Zero Web Server Overhead:** Fully native application execution without the need for local web servers like Flask.
@@ -23,6 +24,10 @@ pip install -r requirements.txt
 ## Configuration
 
 Settings are stored per user in `%APPDATA%\WallpaperChanger\wallpaper_config.json`. If an older `wallpaper_config.json` is found in the working directory and no file exists in `%APPDATA%` yet, it is copied there automatically on first run.
+
+## Day and night wallpapers
+
+In **Configuración**, tick **Usar carpetas distintas de noche**, pick the times (**Día desde** / **Noche desde**, `HH:MM`) and the night folders, then click **Guardar Configuración**. Between the night time and the day time the app uses the night folders (the range can cross midnight); the rest of the day it uses the normal folders. If a night folder is left empty, the day folder for that orientation is used; if both night folders have no images, it falls back to the day folders. Each folder keeps its own no-repeat shuffle. Unticked, the app behaves exactly as before.
 
 ## Running from source
 

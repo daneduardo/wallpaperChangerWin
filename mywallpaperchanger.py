@@ -88,6 +88,13 @@ _CARPETA_BASE = os.path.join(os.path.expanduser("~"), "Pictures", "Wallpapers")
 CARPETA_IMAGENES_PORTRAIT = os.path.join(_CARPETA_BASE, "portrait")
 CARPETA_IMAGENES_NORMALES = os.path.join(_CARPETA_BASE, "landscape")
 
+# Horario día / noche (opcional). Apagado = siempre se usan las carpetas de día.
+HORARIO_ACTIVO = False
+HORA_DIA   = "07:00"   # desde esta hora se usan las carpetas de día
+HORA_NOCHE = "19:00"   # desde esta hora se usan las carpetas de noche
+CARPETA_IMAGENES_PORTRAIT_NOCHE = os.path.join(_CARPETA_BASE, "noche", "portrait")
+CARPETA_IMAGENES_NORMALES_NOCHE = os.path.join(_CARPETA_BASE, "noche", "landscape")
+
 # La configuración se guarda por usuario en %APPDATA%\WallpaperChanger,
 # así no depende del directorio de trabajo ni del lugar de instalación.
 CONFIG_DIR = os.path.join(
@@ -222,6 +229,8 @@ def guardar_configuracion(data: dict):
 
 def cargar_configuracion():
     global intervalo_actual, CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
+    global HORARIO_ACTIVO, HORA_DIA, HORA_NOCHE
+    global CARPETA_IMAGENES_PORTRAIT_NOCHE, CARPETA_IMAGENES_NORMALES_NOCHE
     migrar_configuracion_antigua()
     if os.path.exists(CONFIG_FILE):
         try:
@@ -230,8 +239,78 @@ def cargar_configuracion():
                 intervalo_actual           = config.get('intervalo', 300)
                 CARPETA_IMAGENES_PORTRAIT  = config.get('carpeta_portrait', CARPETA_IMAGENES_PORTRAIT)
                 CARPETA_IMAGENES_NORMALES  = config.get('carpeta_normales', CARPETA_IMAGENES_NORMALES)
+                HORARIO_ACTIVO = bool(config.get('horario_activo', HORARIO_ACTIVO))
+                HORA_DIA   = normalizar_hora(config.get('hora_dia'), HORA_DIA)
+                HORA_NOCHE = normalizar_hora(config.get('hora_noche'), HORA_NOCHE)
+                CARPETA_IMAGENES_PORTRAIT_NOCHE = config.get('carpeta_portrait_noche', CARPETA_IMAGENES_PORTRAIT_NOCHE)
+                CARPETA_IMAGENES_NORMALES_NOCHE = config.get('carpeta_normales_noche', CARPETA_IMAGENES_NORMALES_NOCHE)
         except Exception as e:
             logger.error(f"Error cargando configuración: {e}")
+
+# ─── Horario día / noche ─────────────────────────────────────────────────────
+
+def parsear_hora(texto) -> tuple[int, int] | None:
+    """Convierte "HH:MM" (o "H:MM") en (hora, minuto). Devuelve None si no es válida."""
+    try:
+        h, m = str(texto).strip().split(":")
+        h, m = int(h), int(m)
+    except (ValueError, AttributeError):
+        return None
+    if 0 <= h <= 23 and 0 <= m <= 59:
+        return h, m
+    return None
+
+def normalizar_hora(texto, por_defecto: str) -> str:
+    """Devuelve la hora como "HH:MM", o `por_defecto` si no es válida."""
+    hm = parsear_hora(texto)
+    return f"{hm[0]:02d}:{hm[1]:02d}" if hm else por_defecto
+
+def es_de_noche(ahora=None) -> bool:
+    """
+    True si el horario está activo y la hora actual cae en el tramo de noche,
+    es decir, entre HORA_NOCHE y HORA_DIA (el tramo puede cruzar la medianoche).
+    """
+    if not HORARIO_ACTIVO:
+        return False
+    dia, noche = parsear_hora(HORA_DIA), parsear_hora(HORA_NOCHE)
+    if not dia or not noche or dia == noche:
+        return False
+    ahora = ahora or time.localtime()
+    t = ahora.tm_hour * 60 + ahora.tm_min
+    d = dia[0] * 60 + dia[1]
+    n = noche[0] * 60 + noche[1]
+    if d < n:
+        return not (d <= t < n)
+    return n <= t < d
+
+def segundos_hasta_cambio_de_horario(ahora=None) -> float | None:
+    """Segundos hasta la próxima hora de día o de noche; None si el horario está apagado."""
+    if not HORARIO_ACTIVO:
+        return None
+    horas = [hm for hm in (parsear_hora(HORA_DIA), parsear_hora(HORA_NOCHE)) if hm]
+    if len(horas) < 2 or horas[0] == horas[1]:
+        return None
+    ahora = ahora or time.localtime()
+    t = ahora.tm_hour * 3600 + ahora.tm_min * 60 + ahora.tm_sec
+    faltan = []
+    for h, m in horas:
+        objetivo = h * 3600 + m * 60
+        delta = (objetivo - t) % 86400
+        faltan.append(delta or 86400)
+    return float(min(faltan))
+
+def carpetas_activas() -> tuple[str, str]:
+    """
+    Devuelve (carpeta_portrait, carpeta_landscape) según la hora.
+    De noche usa las carpetas de noche; si una está vacía en la
+    configuración, usa la de día para esa orientación.
+    """
+    if es_de_noche():
+        return (
+            CARPETA_IMAGENES_PORTRAIT_NOCHE.strip() or CARPETA_IMAGENES_PORTRAIT,
+            CARPETA_IMAGENES_NORMALES_NOCHE.strip() or CARPETA_IMAGENES_NORMALES,
+        )
+    return CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
 
 # ─── Utilidades de imágenes y monitores ──────────────────────────────────────
 
@@ -387,8 +466,18 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
             logger.warning("No se detectaron monitores")
             return
 
-        imagenes_landscape = obtener_imagenes(CARPETA_IMAGENES_NORMALES)
-        imagenes_portrait  = obtener_imagenes(CARPETA_IMAGENES_PORTRAIT)
+        carpeta_portrait, carpeta_landscape = carpetas_activas()
+        noche = carpeta_portrait != CARPETA_IMAGENES_PORTRAIT or carpeta_landscape != CARPETA_IMAGENES_NORMALES
+
+        imagenes_landscape = obtener_imagenes(carpeta_landscape)
+        imagenes_portrait  = obtener_imagenes(carpeta_portrait)
+
+        if noche and not imagenes_landscape and not imagenes_portrait:
+            # Carpetas de noche vacías: mejor mostrar las de día que nada.
+            logger.warning("Las carpetas de noche no tienen imágenes; se usan las de día")
+            carpeta_portrait, carpeta_landscape = CARPETA_IMAGENES_PORTRAIT, CARPETA_IMAGENES_NORMALES
+            imagenes_landscape = obtener_imagenes(carpeta_landscape)
+            imagenes_portrait  = obtener_imagenes(carpeta_portrait)
 
         if not imagenes_landscape and not imagenes_portrait:
             logger.warning("No se encontraron imágenes en ninguna carpeta")
@@ -408,14 +497,14 @@ def cambiar_wallpaper(posicion: int = DWPOS_FILL) -> None:
 
             if orientacion == "portrait" and imagenes_portrait:
                 pool  = imagenes_portrait
-                clave = CARPETA_IMAGENES_PORTRAIT
+                clave = carpeta_portrait
             elif imagenes_landscape:
                 pool  = imagenes_landscape
-                clave = CARPETA_IMAGENES_NORMALES
+                clave = carpeta_landscape
             else:
                 # Fallback a portrait si no hay landscape disponible
                 pool  = imagenes_portrait
-                clave = CARPETA_IMAGENES_PORTRAIT
+                clave = carpeta_portrait
 
             img = siguiente_imagen(os.path.abspath(clave), pool, usadas)
             usadas.add(img)
@@ -500,10 +589,19 @@ def bucle_wallpaper() -> None:
         except Exception:
             logger.exception("Error en el bucle de wallpaper; se reintentará en el próximo ciclo")
         try:
-            wait_result = trigger_event.wait(timeout=intervalo_actual)
+            espera = float(intervalo_actual)
+            # Con horario día/noche, despertar justo al pasar de día a noche
+            # (o al revés) para cambiar a la otra carpeta sin esperar el intervalo.
+            hasta_horario = segundos_hasta_cambio_de_horario()
+            if hasta_horario is not None and hasta_horario < espera:
+                espera = hasta_horario + 1
+            wait_result = trigger_event.wait(timeout=espera)
             if wait_result:
                 trigger_event.clear()
                 logger.info("Cambio de wallpaper disparado manualmente")
+            elif espera < intervalo_actual:
+                logger.info("Cambio de horario día/noche: el próximo wallpaper es de %s",
+                            "noche" if es_de_noche() else "día")
         except Exception:
             # p.ej. intervalo_actual inválido en el JSON; evitar un bucle caliente.
             logger.exception("Error esperando el próximo cambio; usando 300 s")
