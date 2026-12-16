@@ -10,6 +10,7 @@ import pystray
 from PIL import Image, ImageDraw, ImageTk
 import mywallpaperchanger as wpc
 import sistema
+import atajos
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +50,8 @@ class WallpaperApp:
         self.root.title("Wallpaper Changer Settings")
         
         # Ventana más grande para que quepan las previews y el botón Guardar
-        self.root.geometry("720x700")
-        self.root.minsize(720, 700)
+        self.root.geometry("720x800")
+        self.root.minsize(720, 800)
         self.root.resizable(False, False)
         
         # Intercept the 'X' button to hide instead of close
@@ -70,6 +71,10 @@ class WallpaperApp:
         self._ui_queue: "queue.Queue" = queue.Queue()
         self.root.after(UI_QUEUE_POLL_MS, self._process_ui_queue)
 
+        # Cargar la configuración antes de armar la UI, para que los campos
+        # muestren lo guardado y no los valores por defecto.
+        wpc.cargar_configuracion()
+
         self.apply_theme()
         self.setup_ui()
         
@@ -77,12 +82,20 @@ class WallpaperApp:
         self.root.withdraw()
         
         # Thread 2: Start wallpaper worker daemon
-        wpc.cargar_configuracion()
         self.wallpaper_thread = threading.Thread(target=wpc.bucle_wallpaper, daemon=True)
         self.wallpaper_thread.start()
 
         # Thread 1: Setup and start Tray Icon
         self.setup_tray()
+
+        # Thread 3: atajos de teclado globales
+        self.gestor_atajos = atajos.GestorAtajos()
+        errores = self.aplicar_atajos()
+        if errores:
+            # Sin interrumpir el arranque: se avisa en la bandeja cuando el
+            # icono ya esté visible.
+            self.root.after(3000, lambda: self.notificar(
+                "Atajos de teclado", "\n".join(errores.values())))
 
     def run_on_ui_thread(self, func, *args):
         """Programa func(*args) para ejecutarse en el hilo de Tkinter."""
@@ -175,6 +188,33 @@ class WallpaperApp:
 
         settings_frame.columnconfigure(1, weight=1)
 
+        # --- Atajos de teclado ---
+        atajos_frame = ttk.LabelFrame(main_frame, text="Atajos de teclado", padding="15")
+        atajos_frame.pack(fill=tk.X, pady=(0, 15))
+
+        self.atajo_siguiente_var = tk.StringVar(value=wpc.ATAJO_SIGUIENTE)
+        self.atajo_negro_var = tk.StringVar(value=wpc.ATAJO_NEGRO)
+        filas_atajos = [
+            ("Siguiente wallpaper:", self.atajo_siguiente_var, atajos.POR_DEFECTO["siguiente"]),
+            ("Negro:", self.atajo_negro_var, atajos.POR_DEFECTO["negro"]),
+        ]
+        for fila, (texto, var, defecto) in enumerate(filas_atajos):
+            ttk.Label(atajos_frame, text=texto).grid(row=fila, column=0, sticky=tk.W, pady=6)
+            entrada = ttk.Entry(atajos_frame, textvariable=var, width=24)
+            entrada.grid(row=fila, column=1, sticky=tk.W, pady=6, padx=10)
+            entrada.bind("<KeyPress>", lambda e, v=var: self.capturar_atajo(e, v))
+            ttk.Button(atajos_frame, text="Quitar", width=8,
+                       command=lambda v=var: v.set("")).grid(row=fila, column=2, pady=6, padx=(0, 6))
+            ttk.Button(atajos_frame, text="Por defecto", width=11,
+                       command=lambda v=var, d=defecto: v.set(d)).grid(row=fila, column=3, pady=6)
+
+        self.atajos_ayuda = ttk.Label(
+            atajos_frame,
+            text="Haz clic en el campo y presiona la combinación (Ctrl, Alt, Shift o Win + una tecla).",
+            font=("Segoe UI", 8),
+        )
+        self.atajos_ayuda.grid(row=len(filas_atajos), column=0, columnspan=4, sticky=tk.W, pady=(4, 0))
+
         # --- Save Button ---
         # Se empaqueta antes que las previews y abajo, para que siempre se vea.
         ttk.Button(main_frame, text="Guardar Configuración", style="Accent.TButton", command=self.save_config, width=25).pack(side=tk.BOTTOM, pady=(5, 0))
@@ -266,6 +306,49 @@ class WallpaperApp:
                 except Exception as e:
                     logger.warning(f"Error cargando preview de {img_path}: {e}")
 
+    # ─── Atajos de teclado ──────────────────────────────────────────────────
+
+    def capturar_atajo(self, event, var):
+        """Convierte la combinación presionada en el campo en texto de atajo."""
+        if event.keysym == "Tab":
+            return None  # dejar que Tab cambie de campo
+        if event.keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R",
+                            "Alt_L", "Alt_R", "Win_L", "Win_R", "Super_L", "Super_R",
+                            "Meta_L", "Meta_R", "Caps_Lock", "Num_Lock"):
+            return "break"  # esperar a la tecla principal
+
+        mods = atajos.modificadores_presionados(event.state)
+        if event.keysym in ("BackSpace", "Escape") and not mods:
+            var.set("")
+            return "break"
+
+        tecla = atajos.tecla_desde_evento(event.keysym, event.keycode)
+        if tecla and mods:
+            var.set(atajos.formatear(mods, tecla))
+        else:
+            self.atajos_ayuda.configure(
+                text="Usa al menos Ctrl, Alt, Shift o Win junto con una letra, número, F1-F24 o flecha."
+            )
+        return "break"
+
+    def aplicar_atajos(self):
+        """(Re)registra los atajos globales. Devuelve {acción: error}."""
+        try:
+            return self.gestor_atajos.aplicar({
+                "Siguiente wallpaper": (wpc.ATAJO_SIGUIENTE, self.accion_siguiente),
+                "Negro": (wpc.ATAJO_NEGRO, self.poner_negro_en_segundo_plano),
+            })
+        except Exception as e:
+            logger.exception("No se pudieron registrar los atajos de teclado")
+            return {"Atajos": f"No se pudieron registrar los atajos: {e}"}
+
+    def notificar(self, titulo, mensaje):
+        """Muestra una notificación de la bandeja, si está disponible."""
+        try:
+            self.icon.notify(mensaje, titulo)
+        except Exception as e:
+            logger.warning(f"No se pudo mostrar la notificación: {e}")
+
     def save_config(self):
         selected_label = self.interval_combo.get()
         interval_val = next((opt["value"] for opt in wpc.OPCIONES_TIEMPO if opt["label"] == selected_label), 300)
@@ -273,7 +356,9 @@ class WallpaperApp:
         data = {
             'intervalo': interval_val,
             'carpeta_portrait': self.portrait_var.get(),
-            'carpeta_normales': self.landscape_var.get()
+            'carpeta_normales': self.landscape_var.get(),
+            'atajo_siguiente': atajos.normalizar(self.atajo_siguiente_var.get()),
+            'atajo_negro': atajos.normalizar(self.atajo_negro_var.get()),
         }
         
         try:
@@ -282,7 +367,21 @@ class WallpaperApp:
             wpc.intervalo_actual = data['intervalo']
             wpc.CARPETA_IMAGENES_PORTRAIT = data['carpeta_portrait']
             wpc.CARPETA_IMAGENES_NORMALES = data['carpeta_normales']
+            wpc.ATAJO_SIGUIENTE = data['atajo_siguiente']
+            wpc.ATAJO_NEGRO = data['atajo_negro']
             wpc.trigger_event.set()
+
+            errores_atajos = self.aplicar_atajos()
+            if errores_atajos:
+                messagebox.showwarning(
+                    "Atajos de teclado",
+                    "Algunos atajos no se pudieron activar:\n\n" + "\n".join(errores_atajos.values())
+                )
+            # Actualiza los atajos mostrados en el menú de la bandeja
+            try:
+                self.icon.update_menu()
+            except Exception:
+                pass
 
             try:
                 sistema.configurar_inicio_automatico(self.autostart_var.get())
@@ -300,6 +399,8 @@ class WallpaperApp:
         # Refresh the images right before showing the window
         self.refresh_previews()
         self.autostart_var.set(sistema.inicio_automatico_activo())
+        self.atajo_siguiente_var.set(wpc.ATAJO_SIGUIENTE)
+        self.atajo_negro_var.set(wpc.ATAJO_NEGRO)
         self.root.deiconify()
         self.root.lift()
 
@@ -331,10 +432,18 @@ class WallpaperApp:
 
     def exit_app(self, icon, item):
         logger.info("Saliendo de la aplicación")
+        try:
+            self.gestor_atajos.detener()
+        except Exception:
+            logger.exception("Error dando de baja los atajos")
         icon.stop()
         self.run_on_ui_thread(self._quit_ui)
 
     def next_wallpaper(self, icon, item):
+        self.accion_siguiente()
+
+    def accion_siguiente(self):
+        """Pasa al siguiente wallpaper (desde la bandeja o un atajo)."""
         wpc.trigger_event.set()
         # If the window is currently visible, update the previews automatically
         self.run_on_ui_thread(self._refresh_if_visible)
@@ -343,11 +452,15 @@ class WallpaperApp:
         self.poner_negro_en_segundo_plano()
 
     def setup_tray(self):
+        def con_atajo(texto, obtener_atajo):
+            # pystray acepta un texto calculado: muestra el atajo actual al lado
+            return lambda item: f"{texto}    ({obtener_atajo()})" if obtener_atajo() else texto
+
         menu = pystray.Menu(
-            pystray.MenuItem("Siguiente Wallpaper", self.next_wallpaper),
+            pystray.MenuItem(con_atajo("Siguiente Wallpaper", lambda: wpc.ATAJO_SIGUIENTE), self.next_wallpaper),
             pystray.MenuItem("Configuración", self.on_tray_settings),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Negro", self.set_black),
+            pystray.MenuItem(con_atajo("Negro", lambda: wpc.ATAJO_NEGRO), self.set_black),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Salir", self.exit_app)
         )

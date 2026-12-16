@@ -8,6 +8,7 @@ A lightweight, native Windows application that automatically manages and changes
 * **System Tray Integration:** Runs silently in the background with a minimal footprint. Access the menu via the taskbar icon to skip wallpapers or open settings.
 * **Native Configuration UI:** A modern, dark-mode GUI built with Tkinter for easy configuration of intervals and directories.
 * **Live Previews:** The settings window dynamically generates thumbnails of the wallpapers currently active on each monitor.
+* **Global Hotkeys:** Change to the next wallpaper (`Ctrl+Alt+Shift+N`) or set a black background (`Ctrl+Alt+Shift+B`) from anywhere, even with the window hidden. Both are configurable in **Configuración > Atajos de teclado** (no admin rights needed).
 * **Start with Windows:** Optional checkbox in the settings window to launch the app automatically when you sign in.
 * **Single Instance:** Launching the app a second time shows a notice instead of starting a duplicate tray icon.
 * **Zero Web Server Overhead:** Fully native application execution without the need for local web servers like Flask.
