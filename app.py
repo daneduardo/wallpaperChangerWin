@@ -8,8 +8,6 @@ from PIL import Image, ImageDraw, ImageTk
 import mywallpaperchanger as wpc
 import sistema
 
-CONFIG_FILE = "wallpaper_config.json"
-
 def create_icon_image(width, height, color1, color2):
     """Generates a simple icon for the system tray."""
     image = Image.new('RGB', (width, height), color1)
@@ -186,8 +184,7 @@ class WallpaperApp:
         }
         
         try:
-            with open(CONFIG_FILE, 'w') as f:
-                json.dump(data, f, indent=4)
+            wpc.guardar_configuracion(data)
             
             wpc.intervalo_actual = data['intervalo']
             wpc.CARPETA_IMAGENES_PORTRAIT = data['carpeta_portrait']
