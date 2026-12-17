@@ -15,6 +15,7 @@ import sistema
 import monitores_info
 import marcas
 from marcas_ui import VentanaMarcas
+from acerca_de import VentanaAcercaDe
 import atajos
 
 logger = logging.getLogger(__name__)
@@ -103,6 +104,7 @@ class WallpaperApp:
         self._previews_mostradas = None
         self._contador_activo = False
         self.ventana_marcas = None
+        self.ventana_acerca = None
 
         # Tkinter no es thread-safe: los callbacks de pystray corren en otro
         # hilo, así que encolan funciones aquí y el hilo de Tk las ejecuta.
@@ -197,6 +199,7 @@ class WallpaperApp:
             fg_color=COLOR_TARJETA, corner_radius=14, height=30
         )
         self.contador_label.pack(side="right", ipadx=12)
+        self._boton_secundario(header, "Acerca de", self.abrir_acerca_de, ancho=100).pack(side="right", padx=(0, 10))
 
         # --- Settings Section: pestañas para que todo quepa sin agrandar la ventana ---
         self.pestanas = ctk.CTkTabview(
@@ -547,6 +550,22 @@ class WallpaperApp:
             icono=resource_path(os.path.join("assets", "icon.ico")),
         )
 
+    def abrir_acerca_de(self):
+        if self.ventana_acerca is not None and self.ventana_acerca.win.winfo_exists():
+            self.ventana_acerca.win.deiconify()
+            self.ventana_acerca.win.lift()
+            return
+        self.ventana_acerca = VentanaAcercaDe(
+            self.root,
+            logo=resource_path(os.path.join("assets", "logo.png")),
+            icono=resource_path(os.path.join("assets", "icon.ico")),
+        )
+
+    def on_tray_acerca_de(self, icon, item):
+        # Se muestra también la ventana principal: el "Acerca de" es hija de ella.
+        self.run_on_ui_thread(self.show_window)
+        self.run_on_ui_thread(self.abrir_acerca_de)
+
     # ─── Atajos de teclado ──────────────────────────────────────────────────
 
     def setup_atajos_ui(self, frame):
@@ -797,6 +816,7 @@ class WallpaperApp:
             pystray.MenuItem(con_atajo("Siguiente Wallpaper", lambda: wpc.ATAJO_SIGUIENTE), self.next_wallpaper),
             pystray.MenuItem("Wallpaper actual", pystray.Menu(self._menu_wallpaper_actual)),
             pystray.MenuItem("Configuración", self.on_tray_settings),
+            pystray.MenuItem("Acerca de", self.on_tray_acerca_de),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(con_atajo("Negro", lambda: wpc.ATAJO_NEGRO), self.set_black),
             pystray.Menu.SEPARATOR,

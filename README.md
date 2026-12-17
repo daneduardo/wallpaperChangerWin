@@ -29,6 +29,7 @@ A lightweight, native Windows application that automatically manages and changes
 * **Per-User Settings:** Configuration is saved in `%APPDATA%\WallpaperChanger`, so it survives moving or updating the app.
 * **Own Icon:** Custom icon for the tray, the window and the `.exe`.
 * **Stable in the Background:** Errors while changing wallpapers are logged to `%LOCALAPPDATA%\WallpaperChanger\wallpaperchanger.log` instead of stopping the app.
+* **About Window:** **Acerca de** button in the settings window (also in the tray menu) with the author, links and logo.
 * **Single Instance:** Launching the app a second time shows a notice instead of starting a duplicate tray icon.
 * **Zero Web Server Overhead:** Fully native application execution without the need for local web servers like Flask.
 
